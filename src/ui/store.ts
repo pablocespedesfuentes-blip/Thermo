@@ -8,7 +8,7 @@ import type { Shape, ShapeType } from '../core/roi';
 import type { TempUnit } from '../core/units';
 import { objectProfile, type Isotherm, type ObjectProfile } from '../core/render';
 import { buildPaletteLut, paletteById } from '../core/palettes';
-import { computeDeltas, computeResults, computeTemps, emissivityCache, maskFor, rangeFor, type DeltaResult, type MeasurementResult } from './compute';
+import { computeDeltas, computeResults, computeTemps, emissivityCache, excludesBackground, maskFor, rangeFor, type DeltaResult, type MeasurementResult } from './compute';
 
 /** Una medición dibujada sobre una imagen. */
 export interface Measurement {
@@ -59,8 +59,8 @@ export interface ImageDoc {
   measurements: Measurement[];
   reference: Reference;
   notes: string;
-  /** Las áreas no cuentan los píxeles del fondo frío (el cielo). */
-  ignoreBackground: boolean;
+  /** Las líneas y áreas no cuentan el fondo frío. null = automático: solo si la imagen tiene cielo. */
+  ignoreBackground: boolean | null;
   /** Carga del circuito durante la inspección, en % de la nominal; null si no se informó. */
   loadPercent: number | null;
   /** Foto visible asociada. */
@@ -283,7 +283,7 @@ export const range = computed<{ min: number; max: number }>(() => rangeFor(temps
 
 export const paletteLut = computed(() => buildPaletteLut(paletteById(display.value.paletteId), display.value.invert));
 
-const ignoreBackground = computed(() => currentDoc.value?.ignoreBackground ?? false);
+const ignoreBackground = computed(() => currentDoc.value?.ignoreBackground ?? null);
 const measurementList = computed(() => currentDoc.value?.measurements ?? null);
 
 export const results = computed<MeasurementResult[]>(() => {
@@ -292,7 +292,8 @@ export const results = computed<MeasurementResult[]>(() => {
   const list = measurementList.value;
   const doc = currentDoc.peek();
   if (!doc || !base || !cache || !list) return [];
-  const mask = ignoreBackground.value ? maskFor(base, doc.width, doc.height, profile.value?.cutoff ?? -Infinity) : null;
+  const p = profile.value;
+  const mask = p && excludesBackground({ ignoreBackground: ignoreBackground.value }, p) ? maskFor(base, doc.width, doc.height, p.cutoff) : null;
   return computeResults(doc, base, cache, mask);
 });
 

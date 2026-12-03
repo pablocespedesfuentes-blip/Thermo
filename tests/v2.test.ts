@@ -1,13 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { strFromU8, unzipSync } from 'fflate';
-import { criterionFromCustom, loadCorrectedDelta, classifyDelta } from '../src/core/analysis';
+import { criterionFromCustom, customCriterionProblem, loadCorrectedDelta, loadCorrectionState, classifyDelta } from '../src/core/analysis';
 import { fusionPlacement } from '../src/core/files';
 import { jpegSize, parseSegments } from '../src/core/jpeg';
 import { applyFloor, buildTemperatureLut, makeConverter, solveEmissivity, type MeasureParams, type RadiometricModel } from '../src/core/radiometry';
-import { objectProfile } from '../src/core/render';
+import { objectProfile, SKY_LIMIT } from '../src/core/render';
 import { objectMask, objectStats, shapeStats } from '../src/core/roi';
 import { buildKml } from '../src/export/kml';
 import { buildXlsx } from '../src/export/xlsx';
+import { xmlText } from '../src/export/xml';
 import { buildJpeg } from './helpers/synth';
 
 describe('áreas sin cielo', () => {
@@ -89,8 +90,66 @@ describe('áreas sin cielo: los bordes mezclados no entran en el promedio ni en 
     expect(s.mean).toBe(50);
   });
 
-  it('una forma que solo ve cielo no entrega medición', () => {
-    expect(objectStats(temps, W, H, { type: 'rect', x: 0, y: 6, w: W, h: 2 }, mask)).toBeNull();
+  it('una forma puesta solo sobre el cielo mide el cielo (sirve para leer la temperatura reflejada)', () => {
+    const s = objectStats(temps, W, H, { type: 'rect', x: 0, y: 6, w: W, h: 2 }, mask)!;
+    expect(s.count).toBe(18);
+    expect(s.mean).toBe(-40);
+  });
+});
+
+describe('qué se considera cielo', () => {
+  const W = 200;
+  const H = 100;
+  const scene = (fn: (x: number, y: number) => number) => Float32Array.from({ length: W * H }, (_, i) => fn(i % W, Math.floor(i / W)));
+
+  it('una escena de dos temperaturas sin nada bajo −20 °C tiene fondo, pero no cielo', () => {
+    // mitad suelo a 12 °C, mitad equipo a 20 °C: bien separados, pero ninguno es cielo
+    const p = objectProfile(scene((x) => (x < 100 ? 12 + (x % 3) * 0.1 : 20 + (x % 3) * 0.1)))!;
+    expect(p.hasBackground).toBe(true);
+    expect(p.sky).toBe(false);
+  });
+
+  it('un fondo bajo el rango de la cámara (−20 °C) es cielo', () => {
+    const p = objectProfile(scene((x, y) => (y < 70 ? -42 + y * 0.05 : 14 + (x % 5) * 0.2)))!;
+    expect(p.sky).toBe(true);
+    expect(p.cutoff).toBeGreaterThan(SKY_LIMIT);
+    expect(p.cutoff).toBeLessThan(14);
+    expect(p.median).toBeGreaterThan(13);
+  });
+
+  it('un conductor delgado contra un cielo con gradiente: la temperatura típica es la del conductor', () => {
+    // cielo de −45 a −30 °C; conductor de 3 píxeles a 15 °C (0,3 % del cuadro) con bordes mezclados
+    const p = objectProfile(
+      scene((_x, y) => {
+        if (y === 50) return 15;
+        if (y === 49 || y === 51) return -8;
+        return -45 + y * 0.15;
+      }),
+    )!;
+    expect(p.sky).toBe(true);
+    expect(p.hasBackground).toBe(true);
+    expect(p.cutoff).toBeCloseTo(SKY_LIMIT, 1);
+    expect(p.median).toBeGreaterThan(-10);
+    expect(p.max).toBe(15);
+  });
+
+  it('con el recorte a −20 °C activado el cielo se sigue reconociendo', () => {
+    const p = objectProfile(scene((x, y) => (y < 70 ? -20 : 14 + (x % 5) * 0.2)))!;
+    expect(p.sky).toBe(true);
+    expect(p.cutoff).toBeGreaterThan(-20);
+  });
+
+  it('con cielo y además un equipo muy caliente, el suelo no se trata como cielo', () => {
+    // 60 % cielo a −40, 39 % suelo a 15 °C, 1 % equipo a 90 °C
+    const p = objectProfile(scene((x, y) => (y < 60 ? -40 : x < 5 && y > 80 ? 90 : 15 + (x % 4) * 0.1)))!;
+    expect(p.sky).toBe(true);
+    expect(p.cutoff).toBeLessThan(0);
+  });
+
+  it('un cuadro que es solo cielo no tiene objeto que separar', () => {
+    const p = objectProfile(scene((_x, y) => -45 + y * 0.1))!;
+    expect(p.hasBackground).toBe(false);
+    expect(p.sky).toBe(false);
   });
 });
 
@@ -116,6 +175,26 @@ describe('corrección por carga', () => {
   it('una diferencia negativa no se amplifica', () => {
     expect(loadCorrectedDelta(-3, 50, 2)).toBe(-3);
   });
+
+  it('sobre el 100 % de carga no se rebaja lo medido', () => {
+    expect(loadCorrectedDelta(16, 120, 2)).toBe(16);
+    expect(loadCorrectionState(120)).toBe('not-needed');
+    expect(loadCorrectionState(100)).toBe('not-needed');
+  });
+
+  it('bajo el 40 % de carga no se extrapola', () => {
+    expect(loadCorrectedDelta(1.2, 5, 2)).toBe(1.2);
+    expect(loadCorrectedDelta(5, 39.9, 2)).toBe(5);
+    expect(loadCorrectionState(5)).toBe('too-low');
+  });
+
+  it('entre 40 % y 100 % se aplica', () => {
+    expect(loadCorrectionState(40)).toBe('applied');
+    expect(loadCorrectionState(99)).toBe('applied');
+    expect(loadCorrectedDelta(10, 40, 2)).toBeCloseTo(62.5, 9);
+    expect(loadCorrectionState(null)).toBe('none');
+    expect(loadCorrectionState(0)).toBe('none');
+  });
 });
 
 describe('criterio propio', () => {
@@ -135,6 +214,21 @@ describe('criterio propio', () => {
     expect(classifyDelta(4, c).severity).toBe(0);
     expect(classifyDelta(8, c).label).toBe('Atención');
     expect(classifyDelta(300, c).label).toBe('Crítico');
+  });
+
+  it('un criterio con umbrales crecientes no tiene problemas', () => {
+    expect(customCriterionProblem(custom)).toBeNull();
+    expect(customCriterionProblem({ ...custom, levels: [{ label: 'A', upTo: 10, action: '' }, { label: 'B', upTo: 20, action: '' }, { label: 'C', upTo: null, action: '' }] })).toBeNull();
+  });
+
+  it('avisa si un umbral no supera al anterior', () => {
+    expect(customCriterionProblem({ ...custom, normalBelow: 12 })).toMatch(/Atención/);
+    expect(customCriterionProblem({ ...custom, levels: [{ label: 'A', upTo: 10, action: '' }, { label: 'B', upTo: 8, action: '' }, { label: 'C', upTo: null, action: '' }] })).toMatch(/B/);
+  });
+
+  it('avisa si «normal bajo» no es un número positivo', () => {
+    expect(customCriterionProblem({ ...custom, normalBelow: 0 })).not.toBeNull();
+    expect(customCriterionProblem({ ...custom, normalBelow: NaN })).not.toBeNull();
   });
 
   it('ordena los niveles por su tope aunque se ingresen desordenados', () => {
@@ -164,6 +258,18 @@ describe('emisividad a partir de una temperatura conocida', () => {
     const cold = Math.round((5 + 273.15) * 16);
     const truth = makeConverter(model, { ...params, emissivity: 0.8 })(cold);
     expect(solveEmissivity(model, params, cold, truth)!).toBeCloseTo(0.8, 2);
+  });
+
+  it('con un punto de 3×3 o 5×5, ajusta el promedio del bloque, que es lo que muestra la medición', () => {
+    const codes = [code - 400, code, code + 300, code + 900, code - 150];
+    const meanAt = (emissivity: number) => {
+      const convert = makeConverter(model, { ...params, emissivity });
+      return codes.reduce((sum, c) => sum + convert(c), 0) / codes.length;
+    };
+    const target = meanAt(0.62);
+    const solved = solveEmissivity(model, params, codes, target)!;
+    expect(solved).toBeCloseTo(0.62, 3);
+    expect(meanAt(solved)).toBeCloseTo(target, 2);
   });
 
   it('devuelve null si ninguna emisividad entre 0,10 y 1,00 da esa temperatura', () => {
@@ -233,7 +339,7 @@ describe('buildXlsx', () => {
     const sheet = text('xl/worksheets/sheet1.xml');
     expect(sheet).toContain('<c r="B2"><v>45.5</v></c>');
     expect(sheet).toContain('<c r="A2" t="inlineStr"><is><t xml:space="preserve">DJI_0001_T.JPG</t></is></c>');
-    expect(sheet).toContain('a&lt;b&gt; &amp; "c"');
+    expect(sheet).toContain('a&lt;b&gt; &amp; &quot;c&quot;');
   });
 
   it('marca la primera fila como encabezado (estilo en negrita)', () => {
@@ -272,5 +378,31 @@ describe('buildKml', () => {
     expect(kml.startsWith('<?xml')).toBe(true);
     expect(kml.match(/<Placemark>/g)).toHaveLength(2);
     expect(kml.trim().endsWith('</kml>')).toBe(true);
+  });
+});
+
+describe('texto dentro de XML (Excel, Google Earth, Word)', () => {
+  it('escapa los caracteres reservados', () => {
+    expect(xmlText('a < b & c > "d"')).toBe('a &lt; b &amp; c &gt; &quot;d&quot;');
+  });
+
+  it('quita los caracteres de control que XML no admite, pero deja tabulación y saltos de línea', () => {
+    expect(xmlText('uno\u000bdos\u0000tres\u001f')).toBe('unodostres');
+    expect(xmlText('a\tb\nc\rd')).toBe('a\tb\nc\rd');
+  });
+
+  it('quita mitades sueltas de pares sustitutos y conserva los emojis completos', () => {
+    expect(xmlText('ok \ud83d\udd25 fin')).toBe('ok \ud83d\udd25 fin');
+    expect(xmlText('mal \ud83d fin')).toBe('mal  fin');
+    expect(xmlText('mal \udd25 fin')).toBe('mal  fin');
+  });
+
+  it('una nota con un salto de línea manual de Word no rompe el libro Excel ni el KML', () => {
+    const note = 'Conector\u000bcaliente';
+    const sheet = strFromU8(unzipSync(buildXlsx([{ name: 'Hoja', rows: [[note]] }]))['xl/worksheets/sheet1.xml']);
+    expect(sheet).not.toMatch(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/);
+    expect(sheet).toContain('Conectorcaliente');
+    const kml = buildKml('Lote', [{ name: note, description: note, latitude: -34.1, longitude: -70.7 }]);
+    expect(kml).not.toMatch(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/);
   });
 });

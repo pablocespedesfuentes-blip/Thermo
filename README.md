@@ -17,19 +17,25 @@ llega recomprimida y pierde los datos de temperatura, aunque se vea igual.
 
 - **Áreas sin cielo.** En una línea vista contra el cielo, un rectángulo sobre los aisladores contiene
   sobre todo cielo. El promedio, la mínima y la dispersión de cada área se calculan solo sobre el objeto,
-  sin el fondo ni los píxeles de borde, que son mezcla de ambos. La máxima no cambia.
+  sin el fondo ni los píxeles de borde, que son mezcla de ambos. La máxima no cambia. Se activa sola
+  únicamente cuando hay cielo (una parte del cuadro bajo −20 °C, el límite de medición de la cámara); en
+  otras escenas con un fondo frío separado queda como opción, desactivada, y siempre se muestra el umbral
+  que se está usando.
 - **Revisión rápida del lote.** Cada imagen muestra su «exceso»: cuánto supera el punto más caliente a
   la temperatura típica del objeto. Se ordena y filtra por ese valor, y un botón marca las zonas calientes
   de todas las imágenes.
 - **Corrección por carga.** Con el porcentaje de carga de la línea, el ΔT se lleva a plena carga
-  (ΔT × (100 / carga)^n, con n ajustable) y la severidad se evalúa con ese valor.
+  (ΔT × (100 / carga)^n, con n ajustable) y la severidad se evalúa con ese valor. Solo entre 40 % y
+  100 % de carga: con menos no se extrapola (se avisa que la severidad puede estar subestimada) y con
+  más no se rebaja lo medido.
 - **Criterio de severidad propio.** Umbrales y acciones de la empresa, además de los incluidos.
 - **Emisividad desde una temperatura conocida.** Si se conoce la temperatura real de un punto (medida
-  con contacto, por ejemplo), calcula la emisividad que la reproduce.
+  con contacto, por ejemplo), calcula la emisividad con que la medición marca ese valor.
 - **Fusión con la foto visible.** La termografía se superpone a la foto, completa o solo en lo caliente,
   con alineación manual.
 - **Guardado automático.** El análisis queda guardado en el navegador y vuelve al abrir las mismas
-  imágenes.
+  imágenes. Si el navegador no deja guardar o se queda sin espacio, lo avisa; el proyecto (JSON) sigue
+  siendo la forma de llevar el análisis a otro computador.
 - **Excel y Google Earth.** Libro .xlsx con el resumen y las mediciones del lote, y archivo KML con la
   posición y la máxima de cada imagen que tenga GPS.
 - **Recorte a −20 °C opcional**, para comparar lecturas del cielo con DJI Thermal Analysis Tool 3.

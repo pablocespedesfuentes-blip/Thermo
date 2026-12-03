@@ -1,4 +1,4 @@
-import { batch, effect } from '@preact/signals';
+import { batch, effect, signal } from '@preact/signals';
 import { ThermoError } from '../core/errors';
 import { jpegSize, parseSegments } from '../core/jpeg';
 import { readMetadata } from '../core/metadata';
@@ -8,8 +8,8 @@ import { autoRange, objectProfile, renderRgba } from '../core/render';
 import { buildPaletteLut, paletteById } from '../core/palettes';
 import { findHotspots, suggestHotspotThreshold } from '../core/analysis';
 import { pairKey, type Placement } from '../core/files';
-import type { Shape } from '../core/roi';
-import type { SavedAnalysis } from '../export/project';
+import { shapeIndices, type Shape } from '../core/roi';
+import { cleanAnalysis, type SavedAnalysis } from '../export/project';
 import { computeTemps } from './compute';
 import {
   checked,
@@ -133,35 +133,82 @@ function makeThumb(t: Float32Array, width: number, height: number): string | nul
 // Guardado automático en el navegador
 
 const AUTOSAVE_KEY = 'thermo.analyses.v1';
-const AUTOSAVE_LIMIT = 400;
+/** Máximo de imágenes con análisis guardado; al superarlo se descartan las que llevan más tiempo sin cambios. */
+const AUTOSAVE_LIMIT = 1500;
 type Autosaved = Record<string, SavedAnalysis & { t: number }>;
+type AutosaveState = 'ok' | 'full' | 'unavailable';
+
+/**
+ * Estado del guardado automático: `full` si no cupo el análisis de todas las imágenes abiertas,
+ * `unavailable` si el navegador no deja guardar.
+ */
+export const autosaveState = signal<AutosaveState>('ok');
 
 const fileKey = (name: string, size: number) => `${name}|${size}`;
 
+/** Lo guardado en el navegador, dejando solo lo que tiene la forma esperada. */
 function readAutosaved(): Autosaved {
+  const out: Autosaved = {};
   try {
-    return JSON.parse(localStorage.getItem(AUTOSAVE_KEY) ?? '{}') as Autosaved;
+    const raw: unknown = JSON.parse(localStorage.getItem(AUTOSAVE_KEY) ?? '{}');
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+    for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+      if (!value || typeof value !== 'object') continue;
+      const t = (value as { t?: unknown }).t;
+      out[key] = { ...cleanAnalysis(value), t: typeof t === 'number' && Number.isFinite(t) ? t : 0 };
+    }
   } catch {
-    return {};
+    // sin almacenamiento, o con datos ilegibles: se parte de cero
   }
+  return out;
+}
+
+function isQuotaError(err: unknown): boolean {
+  const e = err as { name?: string; code?: number } | null;
+  return !!e && (e.name === 'QuotaExceededError' || e.name === 'NS_ERROR_DOM_QUOTA_REACHED' || e.code === 22 || e.code === 1014);
+}
+
+/**
+ * Escribe los análisis. Si no caben, descarta primero los de imágenes que no están abiertas, del más
+ * antiguo al más nuevo; solo si aun así no alcanza se pierde el de alguna imagen abierta (`full`).
+ */
+function writeAutosaved(all: Autosaved, open: Set<string>): AutosaveState {
+  let state: AutosaveState = 'ok';
+  const evict = (count: number) => {
+    const keys = Object.keys(all).sort((a, b) => Number(open.has(a)) - Number(open.has(b)) || all[a].t - all[b].t);
+    for (const key of keys.slice(0, count)) {
+      if (open.has(key)) state = 'full';
+      delete all[key];
+    }
+  };
+  const over = Object.keys(all).length - AUTOSAVE_LIMIT;
+  if (over > 0) evict(over);
+  for (let attempt = 0; attempt < 8; attempt++) {
+    try {
+      localStorage.setItem(AUTOSAVE_KEY, JSON.stringify(all));
+      return state;
+    } catch (err) {
+      const count = Object.keys(all).length;
+      if (count === 0 || !isQuotaError(err)) return 'unavailable';
+      evict(Math.max(1, Math.ceil(count * 0.2)));
+    }
+  }
+  return 'full';
 }
 
 function hasAnalysis(doc: ImageDoc): boolean {
   const p = doc.params;
   const edited = (Object.keys(p) as Array<keyof MeasureParams>).some((k) => Math.abs(p[k] - doc.stored[k]) > 1e-6);
-  return doc.measurements.length > 0 || doc.notes.trim() !== '' || edited || doc.reference.type !== 'none' || doc.loadPercent !== null || !doc.ignoreBackground || doc.fusion !== null;
+  return doc.measurements.length > 0 || doc.notes.trim() !== '' || edited || doc.reference.type !== 'none' || doc.loadPercent !== null || doc.ignoreBackground !== null || doc.fusion !== null;
 }
 
 export function toSaved(doc: ImageDoc): SavedAnalysis {
-  return {
-    params: doc.params,
-    measurements: doc.measurements,
-    reference: doc.reference,
-    notes: doc.notes,
-    ignoreBackground: doc.ignoreBackground,
-    loadPercent: doc.loadPercent,
-    fusion: doc.fusion,
-  };
+  const saved: SavedAnalysis = { params: doc.params, measurements: doc.measurements, reference: doc.reference, notes: doc.notes };
+  // Sin elección del usuario no se guarda nada: al volver a abrir, la exclusión del fondo sigue en automático.
+  if (doc.ignoreBackground !== null) saved.ignoreBackground = doc.ignoreBackground;
+  saved.loadPercent = doc.loadPercent;
+  saved.fusion = doc.fusion;
+  return saved;
 }
 
 /** Guarda en el navegador el análisis de cada imagen abierta, para recuperarlo al volver a abrirla. */
@@ -171,24 +218,30 @@ export function startAutosave(): () => void {
     const docs = images.value;
     clearTimeout(timer);
     timer = setTimeout(() => {
-      try {
-        const all = readAutosaved();
-        const now = Date.now();
-        for (const doc of docs) {
-          if (doc.demo) continue;
-          const key = fileKey(doc.name, doc.file.size);
-          if (hasAnalysis(doc)) all[key] = { ...toSaved(doc), t: now };
-          else delete all[key];
+      const all = readAutosaved();
+      const before = Object.keys(all).length;
+      const now = Date.now();
+      const open = new Set<string>();
+      for (const doc of docs) {
+        if (doc.demo) continue;
+        const key = fileKey(doc.name, doc.file.size);
+        if (!hasAnalysis(doc)) {
+          delete all[key];
+          continue;
         }
-        const keys = Object.keys(all);
-        if (keys.length > AUTOSAVE_LIMIT) {
-          keys.sort((a, b) => all[a].t - all[b].t);
-          for (const k of keys.slice(0, keys.length - AUTOSAVE_LIMIT)) delete all[k];
-        }
-        localStorage.setItem(AUTOSAVE_KEY, JSON.stringify(all));
-      } catch {
-        // sin almacenamiento disponible: el análisis vive solo mientras la página esté abierta
+        open.add(key);
+        const saved = toSaved(doc);
+        const previous = all[key];
+        // La fecha solo cambia cuando cambia el análisis: lo que se descarta primero es lo que lleva más tiempo sin tocarse.
+        const unchanged = previous !== undefined && JSON.stringify(cleanAnalysis(previous)) === JSON.stringify(cleanAnalysis(saved));
+        all[key] = { ...saved, t: unchanged ? previous.t : now };
       }
+      if (open.size === 0 && before === 0) return;
+      const state = writeAutosaved(all, open);
+      if (state === autosaveState.peek()) return;
+      autosaveState.value = state;
+      if (state === 'full') notify('El guardado automático no alcanza para todas las imágenes abiertas. Usa Exportar → Guardar proyecto para conservar el análisis.', 'error');
+      if (state === 'unavailable') notify('Aquí el navegador no permite el guardado automático. Usa Exportar → Guardar proyecto para conservar el análisis.', 'error');
     }, 600);
   });
   return () => {
@@ -234,7 +287,11 @@ export function queueAnalyses(entries: Record<string, SavedAnalysis>): number {
   for (const [name, saved] of Object.entries(entries)) {
     if (!docs.some((d) => d.name === name)) pendingAnalyses.set(name, saved);
   }
-  if (applied) images.value = next;
+  if (applied) {
+    images.value = next;
+    // Los parámetros pueden haber cambiado: la máxima y el exceso del lote se recalculan.
+    void refreshSummaries(docs.filter((d) => entries[d.name]).map((d) => d.id));
+  }
   return applied;
 }
 
@@ -304,7 +361,7 @@ export async function addFiles(files: File[], hooks: AddFilesHooks = {}): Promis
             measurements: [],
             reference: { type: 'none' },
             notes: '',
-            ignoreBackground: true,
+            ignoreBackground: null,
             loadPercent: null,
             visibleId: null,
             fusion: null,
@@ -510,19 +567,27 @@ export function detectHotspots(maxCount = 5): number {
   return added;
 }
 
-/** Marca las zonas más calientes en todas las imágenes que todavía no tienen mediciones. */
-export async function detectHotspotsAll(maxCount = 3): Promise<number> {
+/**
+ * Marca las zonas más calientes en todas las imágenes que todavía no tienen mediciones.
+ * @returns cuántas imágenes se revisaron y en cuántas se marcó algo
+ */
+export async function detectHotspotsAll(maxCount = 3): Promise<{ examined: number; touched: number }> {
   const targets = images.peek().filter((d) => d.measurements.length === 0 && !d.demo);
+  let examined = 0;
   let touched = 0;
   for (let i = 0; i < targets.length; i++) {
     loading.value = { done: i, total: targets.length, label: 'Buscando zonas calientes' };
     try {
-      const doc = targets[i];
-      const frame = await ensureFrame(doc);
-      const measurements = withHotspots([], computeTemps(frame, doc.params, settings.peek().clampLow), doc.width, doc.height, maxCount);
-      if (measurements.length) {
-        patchDoc(doc.id, { measurements });
-        touched++;
+      const frame = await ensureFrame(targets[i]);
+      // La imagen puede haber cambiado mientras se revisaban las anteriores: si ya tiene mediciones, no se toca.
+      const doc = images.peek().find((d) => d.id === targets[i].id);
+      if (doc && doc.measurements.length === 0) {
+        examined++;
+        const measurements = withHotspots([], computeTemps(frame, doc.params, settings.peek().clampLow), doc.width, doc.height, maxCount);
+        if (measurements.length) {
+          commit(doc, { measurements });
+          touched++;
+        }
       }
     } catch {
       // una imagen que ya no se puede leer no detiene el resto
@@ -530,23 +595,36 @@ export async function detectHotspotsAll(maxCount = 3): Promise<number> {
     await yieldToUi();
   }
   loading.value = null;
-  return touched;
+  return { examined, touched };
 }
 
 /**
  * Calcula la emisividad con que una medición marcaría una temperatura conocida y se la asigna.
- * Usa el píxel del punto, o el píxel más caliente del área.
+ * Ajusta el valor que la medición muestra: el promedio del bloque de un punto, o el píxel más caliente
+ * de una línea o un área.
+ * @param hottest píxel más caliente de la línea o área (no se usa en los puntos)
  * @returns la emisividad encontrada, o null si ninguna entre 0,10 y 1,00 sirve
  */
-export function calibrateEmissivity(measurementId: string, knownCelsius: number, at: { x: number; y: number }): number | null {
+export function calibrateEmissivity(measurementId: string, knownCelsius: number, hottest: { x: number; y: number }): number | null {
   const doc = currentDoc.peek();
   const frame = currentFrameData.peek();
-  if (!doc || !frame) return null;
-  const x = Math.min(doc.width - 1, Math.max(0, Math.floor(at.x)));
-  const y = Math.min(doc.height - 1, Math.max(0, Math.floor(at.y)));
-  const solved = solveEmissivity(frame.model, doc.params, frame.raw[y * doc.width + x] >> 2, knownCelsius);
+  const m = doc?.measurements.find((item) => item.id === measurementId);
+  if (!doc || !frame || !m) return null;
+  let indices: number[];
+  if (m.shape.type === 'spot') indices = shapeIndices(m.shape, doc.width, doc.height);
+  else {
+    const x = Math.min(doc.width - 1, Math.max(0, Math.floor(hottest.x)));
+    const y = Math.min(doc.height - 1, Math.max(0, Math.floor(hottest.y)));
+    indices = [y * doc.width + x];
+  }
+  const solved = solveEmissivity(
+    frame.model,
+    doc.params,
+    indices.map((i) => frame.raw[i] >> 2),
+    knownCelsius,
+  );
   if (solved === null) return null;
-  const emissivity = Math.round(Math.min(1, Math.max(doc.limits.emissivity[0], solved)) * 100) / 100;
+  const emissivity = Math.round(Math.min(1, Math.max(doc.limits.emissivity[0], solved)) * 1000) / 1000;
   updateMeasurement(measurementId, { emissivity });
   return emissivity;
 }
@@ -583,6 +661,15 @@ export async function refreshSummary(id: string): Promise<void> {
   }
 }
 
+/** Recalcula el resumen de varias imágenes (todas, si no se indica cuáles), sin bloquear la interfaz. */
+export async function refreshSummaries(ids?: string[]): Promise<void> {
+  const list = ids ?? images.peek().map((d) => d.id);
+  for (const id of list) {
+    await refreshSummary(id);
+    await yieldToUi();
+  }
+}
+
 /** Copia los parámetros de medición de la imagen actual a otras imágenes. */
 export async function applyParamsTo(ids: string[], params: MeasureParams): Promise<void> {
   images.value = images.peek().map((d) => (ids.includes(d.id) ? { ...d, params: clampParams({ ...d.params, ...params }, d.limits) } : d));
@@ -600,6 +687,7 @@ export function setVisible(id: string, visibleId: string | null): void {
   patchDoc(id, { visibleId, fusion: null });
 }
 
+/** Fija si las áreas de una imagen dejan fuera el fondo (deja de decidirse sola). */
 export function setIgnoreBackground(id: string, ignoreBackground: boolean): void {
   patchDoc(id, { ignoreBackground });
 }

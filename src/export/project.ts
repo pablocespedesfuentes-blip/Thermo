@@ -9,7 +9,7 @@ export interface SavedAnalysis {
   measurements?: Measurement[];
   reference?: Reference;
   notes?: string;
-  /** Las áreas no cuentan el fondo frío. */
+  /** Las áreas no cuentan el fondo frío. Sin indicación, se decide sola: solo si la imagen tiene cielo. */
   ignoreBackground?: boolean;
   /** Carga del circuito durante la inspección (% de la nominal). */
   loadPercent?: number | null;
@@ -23,12 +23,13 @@ export interface SavedAnalysis {
  */
 export interface ProjectFile {
   app: 'thermo';
-  version: 1;
+  version: number;
   savedAt: string;
   images: Record<string, SavedAnalysis>;
 }
 
-export const PROJECT_VERSION = 1;
+/** Versión 2: la exclusión del fondo en las áreas se guarda por imagen (en la 1 no existía). */
+export const PROJECT_VERSION = 2;
 
 export function serializeProject(project: ProjectFile): string {
   return JSON.stringify(project, null, 1);
@@ -96,6 +97,27 @@ function cleanParams(v: unknown): MeasureParams | undefined {
   };
 }
 
+/** Deja de un análisis guardado solo lo que tiene la forma esperada; lo demás se descarta. */
+export function cleanAnalysis(value: unknown): SavedAnalysis {
+  const saved: SavedAnalysis = {};
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return saved;
+  const entry = value as Record<string, unknown>;
+  const params = cleanParams(entry.params);
+  if (params) saved.params = params;
+  if (Array.isArray(entry.measurements)) {
+    saved.measurements = entry.measurements.map(cleanMeasurement).filter((m): m is Measurement => m !== null);
+  }
+  const reference = cleanReference(entry.reference);
+  if (reference) saved.reference = reference;
+  if (typeof entry.notes === 'string') saved.notes = entry.notes;
+  if (typeof entry.ignoreBackground === 'boolean') saved.ignoreBackground = entry.ignoreBackground;
+  if (entry.loadPercent === null || (num(entry.loadPercent) && entry.loadPercent > 0)) saved.loadPercent = entry.loadPercent as number | null;
+  const f = entry.fusion as Record<string, unknown> | null | undefined;
+  if (f === null) saved.fusion = null;
+  else if (f && num(f.dx) && num(f.dy) && num(f.scale) && f.scale > 0) saved.fusion = { dx: f.dx, dy: f.dy, scale: f.scale };
+  return saved;
+}
+
 /** Lee un proyecto guardado. Lanza un error con un mensaje para el usuario si el archivo no sirve. */
 export function parseProject(text: string): ProjectFile {
   let raw: Record<string, unknown>;
@@ -112,22 +134,10 @@ export function parseProject(text: string): ProjectFile {
   }
   const images: Record<string, SavedAnalysis> = {};
   for (const [name, value] of Object.entries(raw.images as Record<string, unknown>)) {
-    const entry = (value ?? {}) as Record<string, unknown>;
-    const saved: SavedAnalysis = {};
-    const params = cleanParams(entry.params);
-    if (params) saved.params = params;
-    if (Array.isArray(entry.measurements)) {
-      saved.measurements = entry.measurements.map(cleanMeasurement).filter((m): m is Measurement => m !== null);
-    }
-    const reference = cleanReference(entry.reference);
-    if (reference) saved.reference = reference;
-    if (typeof entry.notes === 'string') saved.notes = entry.notes;
-    if (typeof entry.ignoreBackground === 'boolean') saved.ignoreBackground = entry.ignoreBackground;
-    if (entry.loadPercent === null || (num(entry.loadPercent) && entry.loadPercent > 0)) saved.loadPercent = entry.loadPercent as number | null;
-    const f = entry.fusion as Record<string, unknown> | null | undefined;
-    if (f === null) saved.fusion = null;
-    else if (f && num(f.dx) && num(f.dy) && num(f.scale) && f.scale > 0) saved.fusion = { dx: f.dx, dy: f.dy, scale: f.scale };
+    const saved = cleanAnalysis(value);
+    // La versión 1 medía las áreas con el fondo incluido: se mantiene, para que sus números no cambien.
+    if (raw.version < 2 && saved.ignoreBackground === undefined) saved.ignoreBackground = false;
     images[name] = saved;
   }
-  return { app: 'thermo', version: 1, savedAt: typeof raw.savedAt === 'string' ? raw.savedAt : '', images };
+  return { app: 'thermo', version: PROJECT_VERSION, savedAt: typeof raw.savedAt === 'string' ? raw.savedAt : '', images };
 }

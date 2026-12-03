@@ -1,4 +1,5 @@
 import { jsPDF } from 'jspdf';
+import { LOAD_MIN, loadCorrectionState } from '../core/analysis';
 import { buildPaletteLut, paletteById } from '../core/palettes';
 import { formatDelta, formatNumber, formatTemp, type TempUnit } from '../core/units';
 import { ensureFrame, summarize } from '../ui/actions';
@@ -179,10 +180,16 @@ function referenceText(img: ReportImage, settings: AppSettings): string | null {
       : ref.type === 'ambient'
         ? 'la temperatura ambiente ingresada'
         : 'un valor ingresado manualmente';
+  const percent = img.doc.loadPercent;
+  const state = loadCorrectionState(percent);
   const load =
-    img.doc.loadPercent !== null
-      ? ` Inspección con el circuito al ${formatNumber(img.doc.loadPercent, 0)} % de su carga nominal: la evaluación usa la diferencia estimada a plena carga (exponente ${formatNumber(settings.loadExponent, 1)}).`
-      : '';
+    percent === null || state === 'none'
+      ? ''
+      : state === 'applied'
+        ? ` Inspección con el circuito al ${formatNumber(percent, 0)} % de su carga nominal: la evaluación usa la diferencia estimada a plena carga (exponente ${formatNumber(settings.loadExponent, 1)}).`
+        : state === 'too-low'
+          ? ` Inspección con el circuito al ${formatNumber(percent, 0)} % de su carga nominal: con menos de ${LOAD_MIN} % no se estima la diferencia a plena carga, y la severidad puede estar subestimada.`
+          : ` Inspección con el circuito al ${formatNumber(percent, 0)} % de su carga nominal.`;
   return `Diferencias calculadas respecto de ${what} (${formatTemp(img.referenceValue, settings.unit)}). Criterio: ${criterionFor(ref, settings).name}.${load}`;
 }
 
@@ -197,7 +204,9 @@ function summaryRows(data: ReportData): MeasurementRow[] {
         img.doc.name,
         dateText(img.doc.meta.dateTime),
         formatTemp(img.summary.max, data.settings.unit),
-        Number.isFinite(worst.delta) ? formatDelta(worst.delta, data.settings.unit) : '—',
+        Number.isFinite(worst.delta)
+          ? formatDelta(worst.delta, data.settings.unit) + (worst.corrected !== null ? ` (${formatDelta(worst.corrected, data.settings.unit)} a plena carga)` : '')
+          : '—',
         img.deltas.size === 0 ? 'Sin evaluar' : worst.severity === 0 ? 'Normal' : (label ?? '—'),
       ],
     };

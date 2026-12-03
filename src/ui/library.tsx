@@ -99,7 +99,17 @@ export function Library() {
             class="btn btn-ghost"
             type="button"
             title="Marca con puntos las zonas más calientes de cada imagen que todavía no tiene mediciones"
-            onClick={() => void detectHotspotsAll().then((n) => notify(n > 0 ? `Zonas calientes marcadas en ${n} ${n === 1 ? 'imagen' : 'imágenes'}.` : 'No había imágenes sin mediciones.'))}
+            onClick={() =>
+              void detectHotspotsAll().then(({ examined, touched }) =>
+                notify(
+                  examined === 0
+                    ? 'No había imágenes sin mediciones.'
+                    : touched === 0
+                      ? `No se encontraron zonas calientes en ${examined === 1 ? 'la imagen revisada' : `las ${examined} imágenes revisadas`}.`
+                      : `Zonas calientes marcadas en ${touched} ${touched === 1 ? 'imagen' : 'imágenes'}.`,
+                ),
+              )
+            }
           >
             <IconFlame /> Detectar en todas
           </button>

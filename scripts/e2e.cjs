@@ -176,8 +176,18 @@ async function main() {
   const detail = (await page.locator('.detail').innerText()).replace(/\s+/g, ' ');
   check('con 50 % de carga, +4,7 °C equivale a +19,0 °C a plena carga', detail.includes('+19,0'), detail);
   check('y la severidad pasa a discrepancia mayor', (await page.locator('.sev-chip').innerText()).includes('Discrepancia mayor'));
+  await page.fill('#load-percent', '30');
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => document.querySelector('.load')?.textContent.includes('no se estima'), null, { timeout: 5000 }).catch(() => {});
+  const lowLoad = (await page.locator('.detail').innerText()).replace(/\s+/g, ' ');
+  check('con 30 % de carga no se extrapola: avisa y la severidad vuelve a lo medido', !lowLoad.includes('A plena carga') && (await page.locator('.load').innerText()).includes('no se estima') && (await page.locator('.sev-chip').innerText()).includes('Deficiencia probable'), lowLoad);
+  await page.fill('#load-percent', '120');
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => document.querySelector('.load')?.textContent.includes('no se corrige'), null, { timeout: 5000 }).catch(() => {});
+  check('con 120 % de carga la diferencia no se rebaja', !(await page.locator('.detail').innerText()).includes('A plena carga') && (await page.locator('.sev-chip').innerText()).includes('Deficiencia probable'));
   await page.fill('#load-percent', '');
   await page.keyboard.press('Enter');
+  check('en una escena sin cielo no se ofrece excluir el fondo de las áreas', (await page.locator('#m-ignore-bg').count()) === 0);
 
   console.log('\n5b. Emisividad a partir de una temperatura conocida');
   await page.locator('.mtable tbody tr').first().click();
@@ -188,6 +198,14 @@ async function main() {
   const solved = num(await page.locator('#m-eps').inputValue());
   check('35,70 °C conocidos en P1 dan una emisividad de 0,60', near(solved, 0.6, 0.011), String(solved));
   check('y P1 pasa a marcar 35,7 °C', (await rowText('P1')).includes('35,7'), await rowText('P1'));
+  // Un punto de 3×3 muestra el promedio de nueve píxeles: el ajuste debe dejar ese promedio en la temperatura conocida.
+  await page.getByRole('radio', { name: '3×3' }).click();
+  await page.getByRole('button', { name: /Ajustar la emisividad a una temperatura conocida/ }).click();
+  await page.fill('#known-temp', '36,50');
+  await page.getByRole('button', { name: 'Calcular' }).click();
+  await page.waitForFunction(() => document.querySelector('.mtable tbody tr')?.textContent.includes('36,5'), null, { timeout: 5000 }).catch(() => {});
+  check('con el punto en 3×3, 36,50 °C conocidos dejan la lectura en 36,5 °C', (await rowText('P1')).includes('36,5'), await rowText('P1'));
+  await page.getByRole('radio', { name: '1 px' }).click();
   await page.locator('label[for="m-own-eps"]').click();
   await page.waitForFunction(() => document.querySelector('.stats')?.textContent.includes('31,89'), null, { timeout: 5000 }).catch(() => {});
 

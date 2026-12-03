@@ -1,6 +1,6 @@
-import { CRITERIA, classifyDelta, criterionFromCustom, loadCorrectedDelta, type Classification, type Criterion } from '../core/analysis';
+import { CRITERIA, classifyDelta, criterionFromCustom, customCriterionProblem, loadCorrectedDelta, loadCorrectionState, type Classification, type Criterion } from '../core/analysis';
 import { applyFloor, type MeasureParams } from '../core/radiometry';
-import { autoRange, objectProfile } from '../core/render';
+import { autoRange, objectProfile, type ObjectProfile } from '../core/render';
 import { temperaturesFor, type ThermalFrame } from '../core/rjpeg';
 import { objectMask, objectStats, shapeStats, type RoiStats } from '../core/roi';
 import type { AppSettings, DisplaySettings, ImageDoc, Measurement, Reference } from './store';
@@ -21,7 +21,7 @@ export interface MeasurementResult {
 export interface DeltaResult {
   /** Diferencia medida respecto de la referencia. */
   delta: number;
-  /** Diferencia estimada a plena carga; null si no se informó la carga. */
+  /** Diferencia estimada a plena carga; null si no se informó la carga o no corresponde corregir. */
   corrected: number | null;
   /** Severidad según la diferencia a plena carga si existe, o la medida. */
   classification: Classification;
@@ -59,9 +59,18 @@ export function maskFor(base: Float32Array, width: number, height: number, cutof
   return mask;
 }
 
-/** Máscara que deja el cielo fuera de las áreas, o null si la imagen no la usa o no tiene un fondo separado. */
-export function backgroundMask(doc: ImageDoc, base: Float32Array): Uint8Array | null {
-  return doc.ignoreBackground ? maskFor(base, doc.width, doc.height, objectProfile(base)?.cutoff ?? -Infinity) : null;
+/**
+ * true si las líneas y áreas de la imagen dejan fuera el fondo frío.
+ * Vale lo que haya elegido el usuario; sin elección, solo se excluye cuando el fondo es cielo.
+ */
+export function excludesBackground(doc: Pick<ImageDoc, 'ignoreBackground'>, profile: ObjectProfile | null): boolean {
+  if (!profile?.hasBackground) return false;
+  return doc.ignoreBackground ?? profile.sky;
+}
+
+/** Máscara que deja el fondo fuera de las áreas, o null si la imagen no la usa o no tiene un fondo separado. */
+export function backgroundMask(doc: ImageDoc, base: Float32Array, profile: ObjectProfile | null = objectProfile(base)): Uint8Array | null {
+  return profile && excludesBackground(doc, profile) ? maskFor(base, doc.width, doc.height, profile.cutoff) : null;
 }
 
 /**
@@ -79,15 +88,18 @@ export function computeResults(doc: ImageDoc, base: Float32Array, withEmissivity
   });
 }
 
-/** Criterios disponibles: los incluidos más el definido por el usuario. */
+/** Criterios disponibles: los incluidos más el definido por el usuario, si sus umbrales son válidos. */
 export function allCriteria(settings: AppSettings): Criterion[] {
-  return settings.customCriterion ? [...CRITERIA, criterionFromCustom(settings.customCriterion)] : CRITERIA;
+  const custom = settings.customCriterion;
+  return custom && customCriterionProblem(custom) === null ? [...CRITERIA, criterionFromCustom(custom)] : CRITERIA;
 }
 
+/** Criterio con que se clasifica una referencia. Si el elegido no está disponible, el incluido para ese tipo de referencia. */
 export function criterionFor(reference: Reference, settings: AppSettings): Criterion {
-  const id = reference.type === 'ambient' ? settings.criterionAmbient : settings.criterionSimilar;
+  const ambient = reference.type === 'ambient';
+  const id = ambient ? settings.criterionAmbient : settings.criterionSimilar;
   const list = allCriteria(settings);
-  return list.find((c) => c.id === id) ?? list[0];
+  return list.find((c) => c.id === id) ?? list.find((c) => c.basis === (ambient ? 'ambient' : 'similar')) ?? list[0];
 }
 
 /** Temperatura de referencia para ΔT, o NaN si no hay. */
@@ -110,7 +122,8 @@ export function computeDeltas(doc: ImageDoc, list: MeasurementResult[], settings
     if (doc.reference.type === 'measurement' && doc.reference.id === r.m.id) continue;
     if (!Number.isFinite(r.value)) continue;
     const delta = r.value - ref;
-    const corrected = doc.loadPercent !== null && doc.loadPercent > 0 ? loadCorrectedDelta(delta, doc.loadPercent, settings.loadExponent) : null;
+    // Solo se estima a plena carga entre el 40 % y el 100 %: con menos no es confiable y con más no se rebaja lo medido.
+    const corrected = loadCorrectionState(doc.loadPercent) === 'applied' ? loadCorrectedDelta(delta, doc.loadPercent, settings.loadExponent) : null;
     out.set(r.m.id, { delta, corrected, classification: classifyDelta(corrected ?? delta, criterion) });
   }
   return out;
@@ -125,20 +138,30 @@ export function rangeFor(t: Float32Array | null, d: DisplaySettings): { min: num
   return autoRange(t, { mode: 'object' });
 }
 
-/** Mayor severidad entre las mediciones de una imagen (0 si no hay hallazgos) y la diferencia que la produce. */
-export function worstSeverity(deltas: Map<string, DeltaResult>): { severity: number; delta: number; label: string } {
-  let severity = -1;
-  let delta = NaN;
-  let label = '';
+export interface WorstFinding {
+  /** Mayor severidad entre las mediciones (0 si no hay hallazgos). */
+  severity: number;
+  /** Diferencia medida de la medición que la produce; NaN si no hay ninguna. */
+  delta: number;
+  /** La misma diferencia estimada a plena carga, si se corrigió por carga. */
+  corrected: number | null;
+  label: string;
+}
+
+/** La medición más severa de una imagen. A igual severidad, la de mayor diferencia. */
+export function worstSeverity(deltas: Map<string, DeltaResult>): WorstFinding {
+  let worst: DeltaResult | null = null;
   for (const d of deltas.values()) {
-    const value = d.corrected ?? d.delta;
-    if (d.classification.severity > severity || (d.classification.severity === severity && value > delta)) {
-      severity = d.classification.severity;
-      delta = value;
-      label = d.classification.label;
+    if (
+      !worst ||
+      d.classification.severity > worst.classification.severity ||
+      (d.classification.severity === worst.classification.severity && (d.corrected ?? d.delta) > (worst.corrected ?? worst.delta))
+    ) {
+      worst = d;
     }
   }
-  return { severity: Math.max(severity, 0), delta, label };
+  if (!worst) return { severity: 0, delta: NaN, corrected: null, label: '' };
+  return { severity: worst.classification.severity, delta: worst.delta, corrected: worst.corrected, label: worst.classification.label };
 }
 
 /** Todo el análisis de una imagen: temperaturas, mediciones y diferencias. */

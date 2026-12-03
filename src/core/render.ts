@@ -160,9 +160,24 @@ function widen(min: number, max: number): { min: number; max: number } {
   return { min: mid - 0.25, max: mid + 0.25 };
 }
 
+/**
+ * Límite inferior del rango de medición de estas cámaras (°C). Un objeto real no marca menos que esto;
+ * el cielo despejado sí, así que lo que queda a este valor o por debajo es cielo.
+ */
+export const SKY_LIMIT = -20;
+/** El cielo se reconoce cuando ocupa al menos esta fracción del cuadro. */
+const SKY_MIN_FRACTION = 0.05;
+/** Aunque la imagen sea bimodal, el corte entre cielo y objeto nunca se pone sobre este valor (°C). */
+const SKY_CUTOFF_MAX = -5;
+
 export interface ObjectProfile {
-  /** true si la imagen tiene un fondo frío claramente separado del objeto (el cielo). */
+  /** true si la imagen tiene un fondo frío claramente separado del objeto. */
   hasBackground: boolean;
+  /**
+   * true si ese fondo es cielo: una parte apreciable del cuadro marca bajo el rango de la cámara.
+   * Solo en ese caso el fondo se deja fuera de las mediciones sin que el usuario lo pida.
+   */
+  sky: boolean;
   /** Límite inferior del objeto, sin contar los píxeles de borde mezclados con el fondo. */
   min: number;
   /** Temperatura máxima (siempre el máximo real: un punto caliente puede ocupar muy pocos píxeles). */
@@ -176,27 +191,49 @@ export interface ObjectProfile {
 /**
  * Separa el objeto del fondo. En una línea eléctrica vista contra el cielo, el cielo ocupa casi toda la
  * imagen y es mucho más frío: aquí se identifica para dejarlo fuera de la escala y de los promedios.
+ *
+ * Hay dos formas de encontrar un fondo:
+ * - por rango: si parte del cuadro marca bajo el rango de la cámara, eso es cielo, por delgado que sea
+ *   el objeto (un conductor a mitad de vano ocupa menos del 1 % de la imagen);
+ * - por forma del histograma: dos poblaciones bien separadas. Sin cielo, puede ser un equipo sobre un
+ *   suelo más frío; sirve para la escala de color, pero no se excluye de las mediciones por defecto.
  */
 export function objectProfile(temps: Float32Array): ObjectProfile | null {
   const h = histogramOf(temps);
   if (!h) return null;
+  const none: ObjectProfile = { hasBackground: false, sky: false, min: quantile(h, 0.01), max: h.max, median: quantile(h, 0.5), cutoff: -Infinity };
   const { bin, separation } = otsu(h);
   let below = 0;
   for (let b = 0; b <= bin; b++) below += h.counts[b];
   const above = h.total - below;
-  // Solo se descarta el fondo si las dos poblaciones están claramente separadas
-  // y el objeto ocupa una parte apreciable de la imagen.
-  if (separation > 0.8 && above > h.total * 0.01) {
+  // Dos poblaciones claramente separadas, y la más caliente ocupa una parte apreciable de la imagen.
+  const bimodal = separation > 0.8 && above > h.total * 0.01;
+  const otsuCutoff = h.min + ((bin + 1) / BINS) * (h.max - h.min);
+
+  let cold = 0;
+  for (let i = 0; i < temps.length; i++) if (temps[i] <= SKY_LIMIT) cold++;
+  if (cold >= h.total * SKY_MIN_FRACTION) {
+    // Si el histograma separa justamente el cielo, se usa ese corte, que deja fuera más píxeles mezclados.
+    // Si separa otra cosa (suelo y un equipo muy caliente), el cielo es solo lo que está bajo el rango.
+    const byShape = bimodal && otsuCutoff > SKY_LIMIT && otsuCutoff <= SKY_CUTOFF_MAX;
+    const cutoff = byShape ? otsuCutoff : SKY_LIMIT + 0.01;
+    const from = byShape ? bin + 1 : Math.min(BINS - 1, Math.max(0, Math.floor(((cutoff - h.min) / (h.max - h.min)) * BINS)));
+    const object = byShape ? above : h.total - cold;
+    if (h.max <= cutoff || object < Math.max(4, h.total * 0.0002)) return none;
     return {
       hasBackground: true,
+      sky: true,
       // En estructuras delgadas muchos píxeles son mezcla de objeto y cielo: se dejan bajo la escala.
-      min: quantile(h, 0.1, bin + 1, above),
+      min: quantile(h, 0.1, from, object),
       max: h.max,
-      median: quantile(h, 0.5, bin + 1, above),
-      cutoff: h.min + ((bin + 1) / BINS) * (h.max - h.min),
+      median: quantile(h, 0.5, from, object),
+      cutoff,
     };
   }
-  return { hasBackground: false, min: quantile(h, 0.01), max: h.max, median: quantile(h, 0.5), cutoff: -Infinity };
+  if (bimodal) {
+    return { hasBackground: true, sky: false, min: quantile(h, 0.1, bin + 1, above), max: h.max, median: quantile(h, 0.5, bin + 1, above), cutoff: otsuCutoff };
+  }
+  return none;
 }
 
 /** Calcula una escala de color adecuada para la imagen. */

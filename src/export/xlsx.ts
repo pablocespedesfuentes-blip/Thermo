@@ -1,4 +1,5 @@
 import { strToU8, zipSync } from 'fflate';
+import { xmlText } from './xml';
 
 export type XlsxCell = string | number | null | undefined;
 
@@ -10,9 +11,7 @@ export interface XlsxSheet {
   widths?: number[];
 }
 
-function esc(text: string): string {
-  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-}
+const esc = xmlText;
 
 function column(index: number): string {
   let out = '';

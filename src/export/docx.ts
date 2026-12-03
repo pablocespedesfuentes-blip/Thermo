@@ -1,4 +1,5 @@
 import { strToU8, zipSync } from 'fflate';
+import { xmlText } from './xml';
 
 /** Imagen dentro de un documento. */
 export interface DocImage {
@@ -37,9 +38,7 @@ const EMU_PER_CM = 360000;
 /** Ancho útil de una hoja A4 con márgenes de 2 cm, en vigésimos de punto. */
 const CONTENT_WIDTH_TWIPS = 9638;
 
-function esc(text: string): string {
-  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-}
+const esc = xmlText;
 
 function run(text: string, props = ''): string {
   // Los saltos de línea del texto se convierten en saltos dentro del párrafo.

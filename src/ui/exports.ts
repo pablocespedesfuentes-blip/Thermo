@@ -2,13 +2,13 @@ import { deltaToUnit, formatDelta, formatNumber, formatTemp, toUnit, UNIT_SYMBOL
 import { canvasBytes, renderAnnotated } from '../export/annotate';
 import { matrixCsv, tableCsv, type CsvCell } from '../export/csv';
 import { buildKml, type Placemark } from '../export/kml';
-import { parseProject, serializeProject, type ProjectFile } from '../export/project';
+import { parseProject, PROJECT_VERSION, serializeProject, type ProjectFile } from '../export/project';
 import { collectReport, reportDocx, reportPdf } from '../export/report';
 import { baseName, saveFile, type SaveOutcome } from '../export/save';
 import { encodeFloatTiff } from '../export/tiff';
 import { buildXlsx } from '../export/xlsx';
 import { ensureFrame, queueAnalyses, toSaved } from './actions';
-import { analyzeImage, worstSeverity } from './compute';
+import { analyzeImage, worstSeverity, type WorstFinding } from './compute';
 import {
   compare,
   currentDoc,
@@ -33,6 +33,21 @@ function report(outcome: SaveOutcome, what: string): void {
   else if (outcome === 'unavailable') notify('Esta vista no permite guardar archivos. Abre la aplicación desde su archivo .html para exportar.', 'error');
 }
 
+/**
+ * Envuelve una exportación: si falla (por ejemplo, porque el archivo original ya no se puede leer),
+ * lo avisa en vez de quedar en silencio.
+ */
+function guarded<A extends unknown[]>(what: string, run: (...args: A) => Promise<void>): (...args: A) => Promise<void> {
+  return async (...args) => {
+    try {
+      await run(...args);
+    } catch {
+      loading.value = null;
+      notify(`No se pudo generar ${what}. Si las imágenes estaban en una tarjeta o un disco externo, vuelve a conectarlo y ábrelas de nuevo.`, 'error');
+    }
+  };
+}
+
 function timestamp(): string {
   const d = new Date();
   const p = (n: number) => String(n).padStart(2, '0');
@@ -49,7 +64,7 @@ function loadImage(url: string): Promise<HTMLImageElement> {
 }
 
 /** Imagen en falso color con las mediciones y la barra de escala (y la foto de fondo, en vista de fusión). */
-export async function exportAnnotatedPng(): Promise<void> {
+async function exportAnnotatedPngRun(): Promise<void> {
   const doc = currentDoc.peek();
   const t = temps.peek();
   if (!doc || !t) return;
@@ -81,7 +96,7 @@ export async function exportAnnotatedPng(): Promise<void> {
 }
 
 /** Matriz con la temperatura de cada píxel. */
-export async function exportMatrixCsv(): Promise<void> {
+async function exportMatrixCsvRun(): Promise<void> {
   const doc = currentDoc.peek();
   const t = temps.peek();
   if (!doc || !t) return;
@@ -91,7 +106,7 @@ export async function exportMatrixCsv(): Promise<void> {
 }
 
 /** TIFF de 32 bits en coma flotante con la temperatura exacta de cada píxel (°C). */
-export async function exportTiff(): Promise<void> {
+async function exportTiffRun(): Promise<void> {
   const doc = currentDoc.peek();
   const t = temps.peek();
   if (!doc || !t) return;
@@ -160,7 +175,7 @@ async function summaryRows(docs: ImageDoc[]): Promise<CsvCell[][]> {
   const temp = (v: number | undefined) => (v === undefined ? null : round(toUnit(v, s.unit)));
   const rows: CsvCell[][] = [];
   for (const doc of docs) {
-    let worst = { severity: 0, delta: NaN, label: '' };
+    let worst: WorstFinding = { severity: 0, delta: NaN, corrected: null, label: '' };
     let evaluated = false;
     if (doc.measurements.length && doc.reference.type !== 'none') {
       const { deltas: deltaMap } = analyzeImage(doc, await ensureFrame(doc), s);
@@ -181,6 +196,7 @@ async function summaryRows(docs: ImageDoc[]): Promise<CsvCell[][]> {
       doc.loadPercent,
       doc.measurements.length,
       Number.isFinite(worst.delta) ? round(deltaToUnit(worst.delta, s.unit)) : null,
+      worst.corrected !== null ? round(deltaToUnit(worst.corrected, s.unit)) : null,
       evaluated ? (worst.severity === 0 ? 'Normal' : worst.label) : '',
       doc.meta.gps?.latitude ?? null,
       doc.meta.gps?.longitude ?? null,
@@ -204,6 +220,7 @@ const summaryHeader = (unit: string) => [
   'Carga (%)',
   'Mediciones',
   `Mayor diferencia (${unit})`,
+  `Mayor diferencia a plena carga (${unit})`,
   'Evaluación',
   'Latitud',
   'Longitud',
@@ -211,7 +228,7 @@ const summaryHeader = (unit: string) => [
 ];
 
 /** Tabla de mediciones de la imagen actual o de todas. */
-export async function exportMeasurementsCsv(scope: 'current' | 'all'): Promise<void> {
+async function exportMeasurementsCsvRun(scope: 'current' | 'all'): Promise<void> {
   const docs = scope === 'current' ? (currentDoc.peek() ? [currentDoc.peek()!] : []) : images.peek();
   const rows = await measurementRows(docs);
   if (rows.length === 0) {
@@ -224,7 +241,7 @@ export async function exportMeasurementsCsv(scope: 'current' | 'all'): Promise<v
 }
 
 /** Resumen del lote en CSV: una fila por imagen. */
-export async function exportBatchCsv(ids?: string[]): Promise<void> {
+async function exportBatchCsvRun(ids?: string[]): Promise<void> {
   const docs = images.peek().filter((d) => !ids || ids.includes(d.id));
   if (docs.length === 0) return;
   const unit = UNIT_SYMBOL[settings.peek().unit];
@@ -232,14 +249,14 @@ export async function exportBatchCsv(ids?: string[]): Promise<void> {
 }
 
 /** Libro Excel con dos hojas: resumen por imagen y todas las mediciones. */
-export async function exportWorkbook(ids?: string[]): Promise<void> {
+async function exportWorkbookRun(ids?: string[]): Promise<void> {
   const docs = images.peek().filter((d) => !ids || ids.includes(d.id));
   if (docs.length === 0) return;
   const unit = UNIT_SYMBOL[settings.peek().unit];
   loading.value = { done: 0, total: 1, label: 'Preparando el libro Excel' };
   try {
     const book = buildXlsx([
-      { name: 'Resumen', rows: [summaryHeader(unit), ...(await summaryRows(docs))], widths: [36, 18, 12, 12, 16, 18, 11, 12, 12, 16, 10, 11, 18, 22, 12, 12, 40] },
+      { name: 'Resumen', rows: [summaryHeader(unit), ...(await summaryRows(docs))], widths: [36, 18, 12, 12, 16, 18, 11, 12, 12, 16, 10, 11, 18, 22, 22, 12, 12, 40] },
       { name: 'Mediciones', rows: [measurementHeader(unit), ...(await measurementRows(docs))], widths: [36, 18, 10, 12, 12, 12, 12, 13, 9, 11, 14, 22, 22, 34, 30] },
     ]);
     report(await saveFile(`thermo_lote_${timestamp()}.xlsx`, book, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'), 'Libro Excel');
@@ -249,7 +266,7 @@ export async function exportWorkbook(ids?: string[]): Promise<void> {
 }
 
 /** Posiciones de las imágenes para Google Earth, con su máxima y su evaluación. */
-export async function exportKml(): Promise<void> {
+async function exportKmlRun(): Promise<void> {
   const s = settings.peek();
   const marks: Placemark[] = [];
   for (const doc of images.peek()) {
@@ -258,7 +275,10 @@ export async function exportKml(): Promise<void> {
     const parts = [`Máxima ${formatTemp(doc.summary?.max ?? NaN, s.unit)}`];
     if (doc.measurements.length && doc.reference.type !== 'none') {
       const worst = worstSeverity(analyzeImage(doc, await ensureFrame(doc), s).deltas);
-      if (Number.isFinite(worst.delta)) parts.push(`mayor diferencia ${formatDelta(worst.delta, s.unit)}`, worst.severity === 0 ? 'Normal' : worst.label);
+      if (Number.isFinite(worst.delta)) {
+        const atFullLoad = worst.corrected !== null ? ` (${formatDelta(worst.corrected, s.unit)} a plena carga)` : '';
+        parts.push(`mayor diferencia ${formatDelta(worst.delta, s.unit)}${atFullLoad}`, worst.severity === 0 ? 'Normal' : worst.label);
+      }
     }
     if (doc.notes.trim()) parts.push(doc.notes.trim());
     marks.push({ name: doc.name, latitude: gps.latitude, longitude: gps.longitude, altitude: doc.meta.absoluteAltitude ?? gps.altitude, description: parts.join(' · ') });
@@ -270,9 +290,24 @@ export async function exportKml(): Promise<void> {
   report(await saveFile(`thermo_posiciones_${timestamp()}.kml`, buildKml(s.report.site || 'Inspección termográfica', marks), 'application/vnd.google-earth.kml+xml'), 'Archivo KML');
 }
 
+/** Imagen en falso color con las mediciones y la barra de escala (y la foto de fondo, en vista de fusión). */
+export const exportAnnotatedPng = guarded('la imagen', exportAnnotatedPngRun);
+/** Matriz con la temperatura de cada píxel. */
+export const exportMatrixCsv = guarded('el archivo CSV', exportMatrixCsvRun);
+/** TIFF de 32 bits en coma flotante con la temperatura exacta de cada píxel (°C). */
+export const exportTiff = guarded('el archivo TIFF', exportTiffRun);
+/** Tabla de mediciones de la imagen actual o de todas. */
+export const exportMeasurementsCsv = guarded('el archivo CSV', exportMeasurementsCsvRun);
+/** Resumen del lote en CSV: una fila por imagen. */
+export const exportBatchCsv = guarded('el resumen', exportBatchCsvRun);
+/** Libro Excel con dos hojas: resumen por imagen y todas las mediciones. */
+export const exportWorkbook = guarded('el libro Excel', exportWorkbookRun);
+/** Posiciones de las imágenes para Google Earth, con su máxima y su evaluación. */
+export const exportKml = guarded('el archivo KML', exportKmlRun);
+
 /** Guarda el análisis de todas las imágenes (sin las imágenes) para retomarlo después. */
 export async function saveProject(): Promise<void> {
-  const project: ProjectFile = { app: 'thermo', version: 1, savedAt: new Date().toISOString(), images: {} };
+  const project: ProjectFile = { app: 'thermo', version: PROJECT_VERSION, savedAt: new Date().toISOString(), images: {} };
   for (const doc of images.peek()) {
     if (!doc.demo) project.images[doc.name] = toSaved(doc);
   }

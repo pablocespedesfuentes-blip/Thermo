@@ -198,14 +198,49 @@ export function criterionFromCustom(custom: CustomCriterion): Criterion {
 }
 
 /**
+ * Revisa un criterio propio antes de usarlo.
+ * @returns el problema en palabras, o null si los umbrales son válidos y crecientes
+ */
+export function customCriterionProblem(custom: CustomCriterion): string | null {
+  if (!(custom.normalBelow > 0)) return '«Normal bajo» debe ser un número mayor que cero.';
+  let previous = custom.normalBelow;
+  for (let k = 0; k < custom.levels.length - 1; k++) {
+    const level = custom.levels[k];
+    const name = level.label || `Nivel ${k + 1}`;
+    if (level.upTo === null || !Number.isFinite(level.upTo)) return `Falta el tope del nivel «${name}».`;
+    if (!(level.upTo > previous)) return `El tope del nivel «${name}» debe ser mayor que el umbral anterior.`;
+    previous = level.upTo;
+  }
+  return null;
+}
+
+/** Carga mínima con la que se estima el ΔT a plena carga. Con menos, la extrapolación no es confiable. */
+export const LOAD_MIN = 40;
+
+/**
+ * Qué pasa con la corrección por carga para un porcentaje dado:
+ * - `none`: no se informó la carga;
+ * - `too-low`: bajo el mínimo, no se extrapola (conviene repetir la inspección con más carga);
+ * - `applied`: se estima el ΔT a plena carga;
+ * - `not-needed`: a plena carga o sobre ella, vale lo medido (nunca se rebaja).
+ */
+export type LoadCorrection = 'none' | 'too-low' | 'applied' | 'not-needed';
+
+export function loadCorrectionState(loadPercent: number | null): LoadCorrection {
+  if (loadPercent === null || !(loadPercent > 0)) return 'none';
+  if (loadPercent < LOAD_MIN) return 'too-low';
+  return loadPercent < 100 ? 'applied' : 'not-needed';
+}
+
+/**
  * Lleva una diferencia de temperatura medida con carga parcial a la que habría a plena carga.
  * El calentamiento de una conexión crece aproximadamente con el cuadrado de la corriente:
  * ΔT₁₀₀ = ΔT × (100 / carga %)ⁿ, con n entre 1,6 y 2 según la norma que se siga.
- * Es una estimación: bajo un 40 % de carga pierde confiabilidad.
+ * Solo se aplica entre el 40 % y el 100 % de carga; fuera de ese rango devuelve lo medido.
  */
 export function loadCorrectedDelta(delta: number, loadPercent: number | null, exponent: number): number {
-  if (loadPercent === null || !(loadPercent > 0) || !(delta > 0)) return delta;
-  return delta * (100 / loadPercent) ** exponent;
+  if (loadCorrectionState(loadPercent) !== 'applied' || !(delta > 0)) return delta;
+  return delta * (100 / (loadPercent as number)) ** exponent;
 }
 
 // ---------------------------------------------------------------------------------------------

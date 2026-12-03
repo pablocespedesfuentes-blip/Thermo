@@ -1,6 +1,6 @@
 import type { ComponentChildren } from 'preact';
 import { useMemo, useState } from 'preact/hooks';
-import { measurableSize, pixelFootprint } from '../core/analysis';
+import { LOAD_MIN, loadCorrectionState, measurableSize, pixelFootprint } from '../core/analysis';
 import { PALETTES, buildPaletteLut } from '../core/palettes';
 import { lineProfile, shapeIndices } from '../core/roi';
 import { formatCount, formatDelta, formatNumber, formatTemp, fromUnit, toUnit, UNIT_SYMBOL } from '../core/units';
@@ -21,7 +21,7 @@ import {
   updateMeasurement,
 } from './actions';
 import { Histogram, Profile } from './charts';
-import { criterionFor } from './compute';
+import { criterionFor, excludesBackground } from './compute';
 import { IconFlame, IconStar, IconTrash, IconWarning } from './icons';
 import { SEVERITY_COLORS } from './overlay';
 import type { MeasurementResult } from './compute';
@@ -367,8 +367,18 @@ function MeasurementsSection({ doc }: { doc: ImageDoc }) {
         </div>
       )}
       {profile.value?.hasBackground && (
-        <div title="Las líneas y áreas dejan fuera los píxeles del fondo frío: así el promedio y el mínimo corresponden al objeto y no al cielo.">
-          <Toggle id="m-ignore-bg" label="Excluir el cielo de las áreas" checked={doc.ignoreBackground} onChange={(on) => setIgnoreBackground(doc.id, on)} />
+        <div title="Las líneas y áreas dejan fuera los píxeles del fondo frío: así el promedio y el mínimo corresponden al objeto y no al fondo. Se activa sola únicamente cuando el fondo es cielo.">
+          <Toggle
+            id="m-ignore-bg"
+            label={profile.value.sky ? 'Excluir el cielo de las áreas' : 'Excluir el fondo frío de las áreas'}
+            checked={excludesBackground(doc, profile.value)}
+            onChange={(on) => setIgnoreBackground(doc.id, on)}
+          />
+          {excludesBackground(doc, profile.value) && (
+            <p class="note">
+              En líneas y áreas queda fuera lo que marca bajo {formatTemp(profile.value.cutoff, unit)} y los bordes mezclados con ese fondo. La máxima no cambia.
+            </p>
+          )}
         </div>
       )}
       {selected && (
@@ -465,7 +475,7 @@ function MeasurementsSection({ doc }: { doc: ImageDoc }) {
               />
             )}
           </div>
-          <KnownTemperature result={selected} />
+          <KnownTemperature key={selected.m.id} result={selected} />
           {selected.m.shape.type === 'spot' && (
             <div class="detail-row">
               <span class="field-label">Tamaño del punto</span>
@@ -507,6 +517,12 @@ function MeasurementsSection({ doc }: { doc: ImageDoc }) {
   );
 }
 
+/** Un umbral de ΔT tal como es: sin decimales si es entero, con uno si no (2,5 no se muestra como 3). */
+function threshold(value: number): string {
+  const rounded = Math.round(value * 10) / 10;
+  return formatNumber(rounded, Number.isInteger(rounded) ? 0 : 1);
+}
+
 /** Ajusta la emisividad de una medición para que marque una temperatura conocida (método de la cinta). */
 function KnownTemperature({ result }: { result: MeasurementResult }) {
   const unit = settings.value.unit;
@@ -514,6 +530,7 @@ function KnownTemperature({ result }: { result: MeasurementResult }) {
   const [value, setValue] = useState('');
   if (!result.stats) return null;
   const shape = result.m.shape;
+  // En un punto se ajusta su lectura (el promedio de su bloque); en una línea o área, su píxel más caliente.
   const at = shape.type === 'spot' ? { x: shape.x, y: shape.y } : { x: result.stats.maxAt.x + 0.5, y: result.stats.maxAt.y + 0.5 };
   const apply = () => {
     const known = Number.parseFloat(value.replace(',', '.').replace('\u2212', '-'));
@@ -522,7 +539,7 @@ function KnownTemperature({ result }: { result: MeasurementResult }) {
     if (emissivity === null) {
       notify('Ninguna emisividad entre 0,10 y 1,00 da esa temperatura en este punto. Revisa la temperatura reflejada.', 'error');
     } else {
-      notify(`Emisividad de ${result.m.label} ajustada a ${formatNumber(emissivity, 2)}.`);
+      notify(`Emisividad de ${result.m.label} ajustada a ${formatNumber(emissivity, 3)}.`);
       setOpen(false);
       setValue('');
     }
@@ -614,10 +631,12 @@ function ReferenceSection({ doc }: { doc: ImageDoc }) {
             </span>
           </label>
           {doc.loadPercent !== null && (
-            <p class={`note${doc.loadPercent < 40 ? ' is-warning' : ''}`}>
-              {doc.loadPercent < 40
-                ? 'Con menos de 40 % de carga la estimación a plena carga es poco confiable.'
-                : `La severidad se evalúa con el ΔT estimado a plena carga: ΔT × (100 / ${formatNumber(doc.loadPercent, 0)})^${formatNumber(settings.value.loadExponent, 1)}.`}
+            <p class={`note${loadCorrectionState(doc.loadPercent) === 'too-low' ? ' is-warning' : ''}`}>
+              {loadCorrectionState(doc.loadPercent) === 'too-low'
+                ? `Con menos de ${LOAD_MIN} % de carga no se estima el ΔT a plena carga: la severidad usa lo medido y puede estar subestimada. Conviene repetir la inspección con más carga.`
+                : loadCorrectionState(doc.loadPercent) === 'applied'
+                  ? `La severidad se evalúa con el ΔT estimado a plena carga: ΔT × (100 / ${formatNumber(doc.loadPercent, 0)})^${formatNumber(settings.value.loadExponent, 1)}.`
+                  : 'A plena carga o sobre ella no se corrige: la severidad usa el ΔT medido.'}
             </p>
           )}
         </div>
@@ -629,7 +648,7 @@ function ReferenceSection({ doc }: { doc: ImageDoc }) {
             <li>
               <span class="dot" style={{ background: SEVERITY_COLORS[0] }} />
               <span>Normal</span>
-              <span class="legend-range">bajo {formatNumber(criterion.normalBelow * (unit === 'F' ? 1.8 : 1), 0)}</span>
+              <span class="legend-range">bajo {threshold(criterion.normalBelow * (unit === 'F' ? 1.8 : 1))}</span>
             </li>
             {criterion.levels.map((level, i) => {
               const from = i === 0 ? criterion.normalBelow : criterion.levels[i - 1].upTo;
@@ -639,9 +658,7 @@ function ReferenceSection({ doc }: { doc: ImageDoc }) {
                   <span class="dot" style={{ background: SEVERITY_COLORS[i + 1] }} />
                   <span>{level.label}</span>
                   <span class="legend-range">
-                    {Number.isFinite(level.upTo)
-                      ? `${formatNumber(from * f, 0)} a ${formatNumber(level.upTo * f, 0)}`
-                      : `sobre ${formatNumber(from * f, 0)}`}
+                    {Number.isFinite(level.upTo) ? `${threshold(from * f)} a ${threshold(level.upTo * f)}` : `sobre ${threshold(from * f)}`}
                   </span>
                 </li>
               );

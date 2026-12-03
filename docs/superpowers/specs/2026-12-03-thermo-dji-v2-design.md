@@ -44,3 +44,26 @@ El alcance lo definió Claude: el pedido fue «una versión mejorada» sin más 
 - **Seguir en el navegador (elegido)**: mantiene la instalación cero y todo lo verificado en V1.
 - **Aplicación de escritorio con el SDK de DJI**: daría las cámaras que faltan, pero exige instalar,
   solo corre en Windows y el SDK no se pudo ejecutar en el entorno de desarrollo.
+
+## Ajustes tras la revisión de código
+
+Una revisión independiente del cambio encontró defectos que modificaron el diseño:
+
+- **Qué es cielo.** Separar dos poblaciones del histograma no basta: una escena de suelo frío y equipo
+  tibio también es bimodal. El fondo se excluye por defecto solo cuando al menos el 5 % del cuadro marca
+  −20 °C o menos, que es el límite de medición de estas cámaras. Con eso también se reconoce un conductor
+  delgado contra el cielo, que ocupa menos del 1 % de la imagen. En escenas bimodales sin cielo la
+  exclusión queda disponible, desactivada. Una forma puesta entera sobre el fondo lo mide.
+- **Proyectos de la versión 1.** Se leen con la exclusión desactivada, para que sus números no cambien.
+  El formato del proyecto pasa a la versión 2.
+- **Corrección por carga.** Solo entre 40 % y 100 % de carga. Bajo 40 % la extrapolación no es confiable
+  y sobre 100 % rebajaría lo medido.
+- **Resúmenes.** «Mayor diferencia» es siempre la diferencia medida; la estimada a plena carga va aparte.
+- **Emisividad desde una temperatura conocida.** Se ajusta el valor que la medición muestra: en un punto
+  de 3×3 o 5×5, el promedio del bloque.
+- **Criterio propio.** Los umbrales deben ser crecientes; si no lo son, el criterio no se usa y se avisa.
+- **Guardado automático.** Lo guardado se valida al leerlo; al faltar espacio se descarta primero lo de
+  imágenes que no están abiertas, y si aun así no alcanza se avisa.
+- **Archivos exportados.** El texto que va dentro de XML (Excel, KML, Word) se limpia de caracteres que
+  XML no admite. Una exportación que falla lo dice.
+

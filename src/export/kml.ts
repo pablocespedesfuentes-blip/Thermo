@@ -1,3 +1,5 @@
+import { xmlText } from './xml';
+
 /** Punto para Google Earth: dónde se tomó una imagen y qué se encontró. */
 export interface Placemark {
   name: string;
@@ -7,9 +9,7 @@ export interface Placemark {
   description?: string;
 }
 
-function esc(text: string): string {
-  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-}
+const esc = xmlText;
 
 /** Documento KML con un marcador por imagen. */
 export function buildKml(title: string, placemarks: Placemark[]): string {

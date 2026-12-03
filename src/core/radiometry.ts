@@ -217,12 +217,21 @@ export function buildTemperatureLut(model: RadiometricModel, params: MeasurePara
 }
 
 /**
- * Emisividad con la que un píxel marcaría una temperatura conocida (por ejemplo, medida con un
+ * Emisividad con la que una medición marcaría una temperatura conocida (por ejemplo, medida con un
  * termómetro de contacto o sobre un trozo de cinta de emisividad conocida).
+ * @param codes el píxel de la medición o, si promedia varios (un punto de 3×3 o 5×5), todos ellos:
+ *              se ajusta el promedio, que es el valor que la medición muestra
  * @returns la emisividad entre 0,10 y 1,00, o null si ninguna da esa temperatura
  */
-export function solveEmissivity(model: RadiometricModel, params: MeasureParams, code: number, targetCelsius: number): number | null {
-  const at = (emissivity: number) => makeConverter(model, { ...params, emissivity })(code);
+export function solveEmissivity(model: RadiometricModel, params: MeasureParams, codes: number | ArrayLike<number>, targetCelsius: number): number | null {
+  const list = typeof codes === 'number' ? [codes] : Array.from(codes);
+  if (list.length === 0) return null;
+  const at = (emissivity: number) => {
+    const convert = makeConverter(model, { ...params, emissivity });
+    let sum = 0;
+    for (const code of list) sum += convert(code);
+    return sum / list.length;
+  };
   let lo = EMISSIVITY_MIN;
   let hi = EMISSIVITY_MAX;
   const tLo = at(lo);

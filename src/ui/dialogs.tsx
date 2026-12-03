@@ -1,9 +1,9 @@
 import type { ComponentChildren } from 'preact';
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
-import type { CustomCriterion } from '../core/analysis';
+import { customCriterionProblem, type CustomCriterion } from '../core/analysis';
 import { MATERIALS } from '../core/emissivity';
 import { formatNumber } from '../core/units';
-import { autosavedCount, clearAutosaved, setParams, updateMeasurement } from './actions';
+import { autosaveState, autosavedCount, clearAutosaved, refreshSummaries, setParams, updateMeasurement } from './actions';
 import { allCriteria } from './compute';
 import { exportReport } from './exports';
 import { IconClose } from './icons';
@@ -229,6 +229,7 @@ function CriterionEditor() {
       </button>
     );
   }
+  const problem = customCriterionProblem(c);
   const set = (patch: Partial<CustomCriterion>) => updateSettings({ customCriterion: { ...c, ...patch } });
   const setLevel = (index: number, patch: Partial<CustomCriterion['levels'][number]>) => set({ levels: c.levels.map((l, i) => (i === index ? { ...l, ...patch } : l)) });
   const remove = () => {
@@ -272,8 +273,11 @@ function CriterionEditor() {
                       aria-label={`Tope del nivel ${i + 1}`}
                       value={level.upTo === null ? '' : formatNumber(level.upTo, 1)}
                       onChange={(e) => {
-                        const v = Number.parseFloat((e.currentTarget as HTMLInputElement).value.replace(',', '.'));
-                        if (Number.isFinite(v) && v > 0) setLevel(i, { upTo: v });
+                        const input = e.currentTarget as HTMLInputElement;
+                        const v = Number.parseFloat(input.value.replace(',', '.'));
+                        if (Number.isFinite(v) && v > 0) setLevel(i, { upTo: Math.round(v * 10) / 10 });
+                        // Un valor que no sirve no se queda a la vista como si se hubiera aceptado.
+                        else input.value = level.upTo === null ? '' : formatNumber(level.upTo, 1);
                       }}
                     />
                   )}
@@ -309,7 +313,12 @@ function CriterionEditor() {
           Eliminar el criterio propio
         </button>
       </div>
-      <p class="note">Los umbrales se ingresan en °C de diferencia. Para usarlo, elígelo en las listas de arriba.</p>
+      {problem && (
+        <p class="note is-warning" role="alert">
+          {problem} Mientras no se corrija, el criterio propio no se usa y la severidad se evalúa con el criterio NETA.
+        </p>
+      )}
+      <p class="note">Los umbrales se ingresan en °C de diferencia, cada uno mayor que el anterior. Para usarlo, elígelo en las listas de arriba.</p>
     </div>
   );
 }
@@ -380,7 +389,16 @@ function SettingsDialog() {
       <fieldset class="fieldset">
         <legend>Medición</legend>
         <label class="toggle" for="set-clamp">
-          <input id="set-clamp" type="checkbox" checked={s.clampLow} onChange={(e) => updateSettings({ clampLow: (e.currentTarget as HTMLInputElement).checked })} />
+          <input
+            id="set-clamp"
+            type="checkbox"
+            checked={s.clampLow}
+            onChange={(e) => {
+              updateSettings({ clampLow: (e.currentTarget as HTMLInputElement).checked });
+              // La mínima y el promedio de cada imagen cambian con el recorte: se recalculan para el lote.
+              void refreshSummaries();
+            }}
+          />
           <span>Recortar las temperaturas bajo −20 °C</span>
         </label>
         <p class="note">
@@ -405,6 +423,14 @@ function SettingsDialog() {
           El análisis de cada imagen (parámetros, mediciones y notas) se guarda en este navegador y vuelve al abrir el mismo archivo. Hay {saved}{' '}
           {saved === 1 ? 'imagen guardada' : 'imágenes guardadas'}. Las imágenes mismas no se guardan.
         </p>
+        {autosaveState.value !== 'ok' && (
+          <p class="note is-warning" role="alert">
+            {autosaveState.value === 'full'
+              ? 'El espacio del navegador no alcanza para todas las imágenes abiertas: el análisis de algunas no quedó guardado.'
+              : 'Aquí el navegador no permite guardar: el análisis se pierde al cerrar la página.'}{' '}
+            Usa Exportar → Guardar proyecto para conservarlo.
+          </p>
+        )}
         <button
           class="btn btn-ghost btn-small"
           type="button"

@@ -229,11 +229,13 @@ export function objectMask(temps: Float32Array, width: number, height: number, c
  * Estadísticas de una forma sin contar el fondo.
  * El promedio, la mínima y la dispersión salen del interior del objeto, sin los bordes mezclados con el cielo.
  * La máxima considera también los bordes: un punto caliente en un conductor delgado no tiene interior.
- * Si la forma solo contiene estructuras delgadas, se usan sus píxeles de borde.
+ * Si la forma solo contiene estructuras delgadas, se usan sus píxeles de borde; si solo contiene fondo,
+ * se mide el fondo.
  */
 export function objectStats(temps: Float32Array, width: number, height: number, shape: Shape, mask: Uint8Array): RoiStats | null {
   const object = shapeStats(temps, width, height, shape, (index) => mask[index] > 0);
-  if (!object) return null;
+  // Una forma puesta entera sobre el fondo lo mide: es la forma de leer la temperatura del cielo.
+  if (!object) return shapeStats(temps, width, height, shape);
   const interior = shapeStats(temps, width, height, shape, (index) => mask[index] === 2);
   return interior ? { ...interior, max: object.max, maxAt: object.maxAt } : object;
 }

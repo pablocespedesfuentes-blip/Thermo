@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { unzipSync, strFromU8 } from 'fflate';
 import { matrixCsv, tableCsv } from '../src/export/csv';
 import { encodeFloatTiff } from '../src/export/tiff';
-import { parseProject, serializeProject, type ProjectFile } from '../src/export/project';
+import { cleanAnalysis, parseProject, serializeProject, type ProjectFile } from '../src/export/project';
 import { buildDocx, type DocBlock } from '../src/export/docx';
 
 describe('matrixCsv', () => {
@@ -82,7 +82,7 @@ describe('encodeFloatTiff', () => {
 describe('proyecto guardado', () => {
   const project: ProjectFile = {
     app: 'thermo',
-    version: 1,
+    version: 2,
     savedAt: '2026-12-03T12:00:00.000Z',
     images: {
       'DJI_20240315104205_0001_T.JPG': {
@@ -131,6 +131,27 @@ describe('proyecto guardado', () => {
     });
     const parsed = parseProject(text);
     expect(parsed.images['a.jpg'].measurements).toHaveLength(1);
+  });
+
+  it('un proyecto de la versión 1 conserva sus números: sus áreas no excluyen el fondo', () => {
+    const v1 = JSON.stringify({ ...project, version: 1, images: { 'a.jpg': { notes: 'x' }, 'b.jpg': { ignoreBackground: true } } });
+    const parsed = parseProject(v1);
+    expect(parsed.version).toBe(2);
+    expect(parsed.images['a.jpg'].ignoreBackground).toBe(false);
+    expect(parsed.images['b.jpg'].ignoreBackground).toBe(true);
+  });
+
+  it('en la versión 2, sin indicación, la exclusión del fondo queda en automático', () => {
+    const parsed = parseProject(JSON.stringify({ ...project, images: { 'a.jpg': { notes: 'x' } } }));
+    expect('ignoreBackground' in parsed.images['a.jpg']).toBe(false);
+  });
+
+  it('cleanAnalysis tolera cualquier cosa guardada en el navegador', () => {
+    expect(cleanAnalysis(null)).toEqual({});
+    expect(cleanAnalysis('texto')).toEqual({});
+    expect(cleanAnalysis([1, 2])).toEqual({});
+    expect(cleanAnalysis({ notes: 5, measurements: 'no', params: { emissivity: 'x' } })).toEqual({});
+    expect(cleanAnalysis({ notes: 'ok', loadPercent: 60 })).toEqual({ notes: 'ok', loadPercent: 60 });
   });
 
   it('rechaza un proyecto de una versión más nueva que no sabe leer', () => {
