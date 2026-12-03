@@ -1,0 +1,402 @@
+import type { ComponentChildren } from 'preact';
+import { useEffect, useRef, useState } from 'preact/hooks';
+import { CRITERIA } from '../core/analysis';
+import { MATERIALS } from '../core/emissivity';
+import { formatNumber } from '../core/units';
+import { setParams, updateMeasurement } from './actions';
+import { exportReport } from './exports';
+import { IconClose } from './icons';
+import { NumberField } from './panels';
+import { checked, currentDoc, dialog, failures, images, notify, selectedId, settings, updateSettings } from './store';
+
+function Modal({ title, children, wide = false }: { title: string; children: ComponentChildren; wide?: boolean }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const previous = document.activeElement as HTMLElement | null;
+    ref.current?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        dialog.value = null;
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => {
+      window.removeEventListener('keydown', onKey, true);
+      previous?.focus?.();
+    };
+  }, []);
+  return (
+    <div class="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && (dialog.value = null)}>
+      <div class={`modal${wide ? ' is-wide' : ''}`} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1} ref={ref}>
+        <header class="modal-head">
+          <h2>{title}</h2>
+          <button class="icon-btn" type="button" aria-label="Cerrar" onClick={() => (dialog.value = null)}>
+            <IconClose />
+          </button>
+        </header>
+        <div class="modal-body">{children}</div>
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------------------------
+
+function ReportDialog() {
+  const all = images.value;
+  const current = currentDoc.value;
+  const marked = [...checked.value].filter((id) => all.some((d) => d.id === id));
+  const withMeasurements = all.filter((d) => d.measurements.length > 0).map((d) => d.id);
+  const [scope, setScope] = useState<'current' | 'marked' | 'measured' | 'all'>(marked.length > 0 ? 'marked' : 'current');
+  const [format, setFormat] = useState<'pdf' | 'docx'>('pdf');
+  const [includeVisible, setIncludeVisible] = useState(true);
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
+  const r = settings.value.report;
+  const setReport = (patch: Partial<typeof r>) => updateSettings({ report: { ...r, ...patch } });
+  const ids = scope === 'current' ? (current ? [current.id] : []) : scope === 'marked' ? marked : scope === 'measured' ? withMeasurements : all.map((d) => d.id);
+
+  const onLogo = (e: Event) => {
+    const file = (e.currentTarget as HTMLInputElement).files?.[0];
+    if (!file) return;
+    if (!/^image\/(png|jpeg)$/.test(file.type)) {
+      notify('El logo debe ser una imagen PNG o JPG.', 'error');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => setReport({ logo: String(reader.result) });
+    reader.readAsDataURL(file);
+  };
+
+  const generate = async () => {
+    setProgress({ done: 0, total: ids.length });
+    try {
+      await exportReport(ids, format, includeVisible, (done, total) => setProgress({ done, total }));
+      dialog.value = null;
+    } catch (err) {
+      notify(`No se pudo generar el informe: ${err instanceof Error ? err.message : String(err)}`, 'error');
+    } finally {
+      setProgress(null);
+    }
+  };
+
+  const text = (id: string, label: string, key: 'title' | 'company' | 'site' | 'inspector', placeholder: string) => (
+    <label class="field" for={id}>
+      <span class="field-label">{label}</span>
+      <input id={id} class="text-input" type="text" value={r[key]} placeholder={placeholder} onChange={(e) => setReport({ [key]: (e.currentTarget as HTMLInputElement).value })} />
+    </label>
+  );
+
+  return (
+    <Modal title="Informe">
+      <fieldset class="fieldset">
+        <legend>Imágenes que incluye</legend>
+        <label class="radio">
+          <input type="radio" name="scope" checked={scope === 'current'} disabled={!current} onChange={() => setScope('current')} /> La imagen abierta
+        </label>
+        <label class="radio">
+          <input type="radio" name="scope" checked={scope === 'marked'} disabled={marked.length === 0} onChange={() => setScope('marked')} /> Las marcadas en el lote ({marked.length})
+        </label>
+        <label class="radio">
+          <input type="radio" name="scope" checked={scope === 'measured'} disabled={withMeasurements.length === 0} onChange={() => setScope('measured')} /> Las que tienen mediciones ({withMeasurements.length})
+        </label>
+        <label class="radio">
+          <input type="radio" name="scope" checked={scope === 'all'} onChange={() => setScope('all')} /> Todas ({all.length})
+        </label>
+      </fieldset>
+      <div class="grid-2">
+        {text('rep-title', 'Título', 'title', 'Informe de inspección termográfica')}
+        {text('rep-company', 'Empresa', 'company', '')}
+        {text('rep-site', 'Instalación o equipo', 'site', 'Por ejemplo: línea 66 kV, estructura 12')}
+        {text('rep-inspector', 'Inspector', 'inspector', '')}
+      </div>
+      <div class="logo-row">
+        <label class="btn btn-ghost btn-small" for="rep-logo">
+          {r.logo ? 'Cambiar logo' : 'Agregar logo'}
+          <input id="rep-logo" class="sr-only" type="file" accept="image/png,image/jpeg" onChange={onLogo} />
+        </label>
+        {r.logo && (
+          <>
+            <img class="logo-preview" src={r.logo} alt="Logo del informe" />
+            <button class="link" type="button" onClick={() => setReport({ logo: null })}>
+              Quitar
+            </button>
+          </>
+        )}
+      </div>
+      <label class="toggle" for="rep-visible">
+        <input id="rep-visible" type="checkbox" checked={includeVisible} onChange={(e) => setIncludeVisible((e.currentTarget as HTMLInputElement).checked)} />
+        <span>Incluir la foto visible junto a cada termografía, cuando exista</span>
+      </label>
+      <div class="seg" role="radiogroup" aria-label="Formato">
+        <button type="button" role="radio" aria-checked={format === 'pdf'} class={`chip${format === 'pdf' ? ' is-on' : ''}`} onClick={() => setFormat('pdf')}>
+          PDF
+        </button>
+        <button type="button" role="radio" aria-checked={format === 'docx'} class={`chip${format === 'docx' ? ' is-on' : ''}`} onClick={() => setFormat('docx')}>
+          Word (editable)
+        </button>
+      </div>
+      <footer class="modal-foot">
+        {progress && (
+          <span class="progress-text" role="status">
+            Preparando imagen {Math.min(progress.done + 1, progress.total)} de {progress.total}…
+          </span>
+        )}
+        <button class="btn btn-ghost" type="button" onClick={() => (dialog.value = null)}>
+          Cancelar
+        </button>
+        <button class="btn btn-primary" type="button" disabled={ids.length === 0 || progress !== null} onClick={generate}>
+          Generar informe de {ids.length} {ids.length === 1 ? 'imagen' : 'imágenes'}
+        </button>
+      </footer>
+    </Modal>
+  );
+}
+
+// ---------------------------------------------------------------------------------------------
+
+function MaterialsDialog() {
+  const doc = currentDoc.value;
+  const selected = doc?.measurements.find((m) => m.id === selectedId.value) ?? null;
+  const [target, setTarget] = useState<'image' | 'measurement'>(selected?.emissivity !== undefined ? 'measurement' : 'image');
+  const groups = [...new Set(MATERIALS.map((m) => m.group))];
+  const apply = (emissivity: number) => {
+    if (!doc) return;
+    const value = Math.max(doc.limits.emissivity[0], emissivity);
+    if (target === 'measurement' && selected) updateMeasurement(selected.id, { emissivity: value });
+    else setParams(doc.id, { emissivity: value });
+    dialog.value = null;
+  };
+  return (
+    <Modal title="Emisividad de materiales" wide>
+      <p class="note">
+        Valores referenciales para cámaras de onda larga (8–14 µm). La emisividad real cambia con la oxidación, la suciedad y el ángulo: un metal brillante es
+        difícil de medir. Si puedes, mide sobre una zona pintada, oxidada o con cinta.
+      </p>
+      {selected && (
+        <div class="seg" role="radiogroup" aria-label="Dónde aplicar">
+          <button type="button" role="radio" aria-checked={target === 'image'} class={`chip${target === 'image' ? ' is-on' : ''}`} onClick={() => setTarget('image')}>
+            Aplicar a toda la imagen
+          </button>
+          <button type="button" role="radio" aria-checked={target === 'measurement'} class={`chip${target === 'measurement' ? ' is-on' : ''}`} onClick={() => setTarget('measurement')}>
+            Solo a la medición {selected.label}
+          </button>
+        </div>
+      )}
+      {groups.map((group) => (
+        <section key={group} class="materials">
+          <h3>{group}</h3>
+          <ul>
+            {MATERIALS.filter((m) => m.group === group).map((m) => (
+              <li key={m.name}>
+                <button type="button" class="material" onClick={() => apply(m.emissivity)} disabled={!doc}>
+                  <span class="material-name">{m.name}</span>
+                  <span class="material-range">{m.range}</span>
+                  <span class="material-value">{formatNumber(m.emissivity, 2)}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ))}
+    </Modal>
+  );
+}
+
+// ---------------------------------------------------------------------------------------------
+
+function SettingsDialog() {
+  const s = settings.value;
+  return (
+    <Modal title="Ajustes">
+      <fieldset class="fieldset">
+        <legend>Unidad de temperatura</legend>
+        <div class="seg" role="radiogroup" aria-label="Unidad de temperatura">
+          {(
+            [
+              ['C', 'Celsius (°C)'],
+              ['F', 'Fahrenheit (°F)'],
+              ['K', 'Kelvin (K)'],
+            ] as const
+          ).map(([unit, label]) => (
+            <button key={unit} type="button" role="radio" aria-checked={s.unit === unit} class={`chip${s.unit === unit ? ' is-on' : ''}`} onClick={() => updateSettings({ unit })}>
+              {label}
+            </button>
+          ))}
+        </div>
+      </fieldset>
+      <fieldset class="fieldset">
+        <legend>Criterio de severidad</legend>
+        <label class="field" for="set-crit-similar">
+          <span class="field-label">Al comparar con un componente similar</span>
+          <select id="set-crit-similar" class="select" value={s.criterionSimilar} onChange={(e) => updateSettings({ criterionSimilar: (e.currentTarget as HTMLSelectElement).value })}>
+            {CRITERIA.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label class="field" for="set-crit-ambient">
+          <span class="field-label">Al comparar con la temperatura ambiente</span>
+          <select id="set-crit-ambient" class="select" value={s.criterionAmbient} onChange={(e) => updateSettings({ criterionAmbient: (e.currentTarget as HTMLSelectElement).value })}>
+            {CRITERIA.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <p class="note">Los umbrales siguen la tabla 100.18 de NETA MTS para equipos eléctricos. Úsalos como referencia y confírmalos con el estándar de tu empresa.</p>
+      </fieldset>
+      <fieldset class="fieldset">
+        <legend>Sensor</legend>
+        <NumberField
+          id="set-pitch"
+          label="Tamaño de píxel del sensor térmico"
+          value={s.pixelPitch}
+          decimals={0}
+          suffix="µm"
+          min={5}
+          max={50}
+          onCommit={(pixelPitch) => updateSettings({ pixelPitch })}
+          hint="12 µm en las cámaras térmicas DJI actuales. Se usa para calcular cuánto cubre un píxel sobre el objeto."
+        />
+      </fieldset>
+    </Modal>
+  );
+}
+
+// ---------------------------------------------------------------------------------------------
+
+function AboutDialog() {
+  return (
+    <Modal title="Acerca de Thermo" wide>
+      <div class="prose">
+        <h3>Qué hace</h3>
+        <p>
+          Thermo abre las termografías radiométricas (R-JPEG) de los drones DJI y mide temperatura sobre ellas. Las imágenes se procesan en este computador: no se
+          suben a ningún servidor y los archivos originales nunca se modifican.
+        </p>
+        <h3>Exactitud</h3>
+        <p>
+          En las cámaras de la lista «medición exacta», Thermo calcula la temperatura con el mismo procedimiento que el Thermal SDK de DJI, que es el motor de
+          DJI Thermal Analysis Tool 3. Se comprobó sobre las imágenes de muestra oficiales del SDK: el resultado coincide bit a bit con los valores del SDK v1.8
+          registrados por el proyecto abierto dji-thermal-cli, tanto con los parámetros guardados como con emisividad, distancia, humedad y temperatura reflejada
+          modificadas.
+        </p>
+        <table class="plain">
+          <tbody>
+            <tr>
+              <th scope="row">Medición exacta</th>
+              <td>Mavic 3T · Matrice 30T (modo normal) · Matrice 3TD (modo normal) · Zenmuse H20N · Mavic 2 Enterprise Advanced</td>
+            </tr>
+            <tr>
+              <th scope="row">Medición aproximada</th>
+              <td>Zenmuse H30T · Matrice 4T (modo normal): usan una corrección de emisividad propia de DJI que Thermo no incluye</td>
+            </tr>
+            <tr>
+              <th scope="row">Todavía no</th>
+              <td>Zenmuse H20T · Zenmuse XT S · Matrice 5T · modos de alta resolución o doble ganancia de Matrice 30T, 3TD y 4T</td>
+            </tr>
+          </tbody>
+        </table>
+        <p>
+          La exactitud de la cámara misma es otra cosa: DJI declara ±2 °C o ±2 % para el Mavic 3T, y depende de que la emisividad y la distancia ingresadas sean
+          correctas y de que el objeto cubra suficientes píxeles.
+        </p>
+        <h3>Atajos de teclado</h3>
+        <dl class="shortcuts">
+          <div>
+            <dt>
+              <kbd>1</kbd>
+            </dt>
+            <dd>Seleccionar y mover</dd>
+          </div>
+          <div>
+            <dt>
+              <kbd>2</kbd> <kbd>3</kbd> <kbd>4</kbd> <kbd>5</kbd> <kbd>6</kbd>
+            </dt>
+            <dd>Punto, línea, rectángulo, elipse, polígono</dd>
+          </div>
+          <div>
+            <dt>
+              <kbd>←</kbd> <kbd>→</kbd>
+            </dt>
+            <dd>Imagen anterior y siguiente</dd>
+          </div>
+          <div>
+            <dt>
+              <kbd>Supr</kbd>
+            </dt>
+            <dd>Borrar la medición seleccionada</dd>
+          </div>
+          <div>
+            <dt>
+              <kbd>Ctrl</kbd> + <kbd>Z</kbd> / <kbd>Y</kbd>
+            </dt>
+            <dd>Deshacer y rehacer</dd>
+          </div>
+          <div>
+            <dt>
+              <kbd>+</kbd> <kbd>−</kbd> <kbd>0</kbd>
+            </dt>
+            <dd>Acercar, alejar, ajustar a la ventana</dd>
+          </div>
+          <div>
+            <dt>Rueda del mouse</dt>
+            <dd>Zoom en el cursor. Arrastrar el fondo desplaza la imagen.</dd>
+          </div>
+          <div>
+            <dt>
+              <kbd>Enter</kbd> o doble clic
+            </dt>
+            <dd>Cerrar un polígono</dd>
+          </div>
+        </dl>
+        <p class="note">
+          Thermo es un programa independiente; no está afiliado a DJI. El cálculo de temperatura sigue el procedimiento del Thermal SDK tal como lo documentan los
+          proyectos abiertos dji-thermal-cli y dji-thermal-measurement.
+        </p>
+      </div>
+    </Modal>
+  );
+}
+
+function FailuresDialog() {
+  const list = failures.value;
+  return (
+    <Modal title="Archivos que no se abrieron">
+      <ul class="failures">
+        {list.map((f, i) => (
+          <li key={`${f.name}-${i}`}>
+            <strong>{f.name}</strong>
+            <span>{f.message}</span>
+          </li>
+        ))}
+      </ul>
+      <footer class="modal-foot">
+        <button class="btn btn-ghost" type="button" onClick={() => ((failures.value = []), (dialog.value = null))}>
+          Limpiar la lista
+        </button>
+      </footer>
+    </Modal>
+  );
+}
+
+export function Dialogs() {
+  switch (dialog.value) {
+    case 'report':
+      return <ReportDialog />;
+    case 'materials':
+      return <MaterialsDialog />;
+    case 'settings':
+      return <SettingsDialog />;
+    case 'about':
+      return <AboutDialog />;
+    case 'failures':
+      return <FailuresDialog />;
+    default:
+      return null;
+  }
+}

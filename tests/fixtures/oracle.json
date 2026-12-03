@@ -1,0 +1,621 @@
+{
+ "source": "github.com/WinuxNomacs/dji-thermal-cli tests/oracle_digests.json (resultados verificados contra DJI Thermal SDK v1.8)",
+ "files": {
+  "M3T/DJI_0001_R.JPG": {
+   "embedded": "e429f8ebadc31346c3790c848d3cfcf47636940002aea7ec68a560a2e723d8ff",
+   "randomParams": "eb3595b23de9a9d94a48ffdfaf3dc3867a68252ac953328f652a0a482d700a5b",
+   "distanceMax": 25.0,
+   "sets": [
+    {
+     "distance": 10.771197405836915,
+     "humidity": 80.58214641821918,
+     "emissivity": 0.5206079736964415,
+     "reflection": 79.9431211476965,
+     "ambient_temp": 2.6182052395354702
+    },
+    {
+     "distance": 18.562402994205076,
+     "humidity": 36.296634102540395,
+     "emissivity": 0.8188757052479912,
+     "reflection": 95.25432824656033,
+     "ambient_temp": 11.899313758456834
+    },
+    {
+     "distance": 18.595548421804008,
+     "humidity": 23.494658451554244,
+     "emissivity": 0.37336038570465924,
+     "reflection": 11.861193062932145,
+     "ambient_temp": 45.77430124630746
+    }
+   ]
+  },
+  "M3T/DJI_0002_R.JPG": {
+   "embedded": "82df01e24a100b6817642fd24efffaf70bf2fe2fee5fe695ba4eaa22a4bca16e",
+   "randomParams": "32e5d1af49601824eafd2d7d9c64214d29fd0454977e971ef46395c060ecbd64",
+   "distanceMax": 25.0,
+   "sets": [
+    {
+     "distance": 14.72278253759402,
+     "humidity": 32.371114813432925,
+     "emissivity": 0.808427724125926,
+     "reflection": 0.47221755112671104,
+     "ambient_temp": 56.37170442333246
+    },
+    {
+     "distance": 23.15413058235816,
+     "humidity": 42.88215782366019,
+     "emissivity": 0.8353540780515382,
+     "reflection": 89.32831291561064,
+     "ambient_temp": 29.133132449500323
+    },
+    {
+     "distance": 4.3363448820587545,
+     "humidity": 16.55950760665838,
+     "emissivity": 0.9580295333680009,
+     "reflection": -4.241341682399131,
+     "ambient_temp": 65.37647547796725
+    }
+   ]
+  },
+  "M3T/DJI_0003_R.JPG": {
+   "embedded": "3a9bcc994d67ae2fbe72b5c385346449e055f0c79822e1bb6acd406796bfe99d",
+   "randomParams": "d4856397c3c7d4ec5a562476be6a15b97b455fd74a0cb078d9f1f565fb4ebb32",
+   "distanceMax": 25.0,
+   "sets": [
+    {
+     "distance": 7.377520290187821,
+     "humidity": 11.985742282316094,
+     "emissivity": 0.8073357880482549,
+     "reflection": 13.722053123436133,
+     "ambient_temp": 42.544841801274316
+    },
+    {
+     "distance": 2.2909456506574672,
+     "humidity": 33.426343573410925,
+     "emissivity": 0.27369319950716053,
+     "reflection": -18.92223837899641,
+     "ambient_temp": 76.07306037105391
+    },
+    {
+     "distance": 4.0776114282502895,
+     "humidity": 15.257220530978312,
+     "emissivity": 0.1457185347070088,
+     "reflection": 76.22456300650683,
+     "ambient_temp": 12.329373092438878
+    }
+   ]
+  },
+  "M3T/DJI_0004_R.JPG": {
+   "embedded": "af97003e8454d5a7c6b2437fe4ee44eb0518abbcafbafe0c7c9762be8141e089",
+   "randomParams": "3b83474e100e5d457a5a0f81ffe6528504135e27fe8361e0c3c27d2908f58ce2",
+   "distanceMax": 25.0,
+   "sets": [
+    {
+     "distance": 2.873740626561469,
+     "humidity": 94.04213721968195,
+     "emissivity": 0.10259356251228229,
+     "reflection": 16.24296416906926,
+     "ambient_temp": 22.962267836661127
+    },
+    {
+     "distance": 8.298237090119052,
+     "humidity": 49.38598296287434,
+     "emissivity": 0.5940907584984015,
+     "reflection": -8.28938702647087,
+     "ambient_temp": -19.052110284305837
+    },
+    {
+     "distance": 9.62130732377625,
+     "humidity": 90.12687308799599,
+     "emissivity": 0.9214851998563205,
+     "reflection": 16.86007211441015,
+     "ambient_temp": -30.11447959191298
+    }
+   ]
+  },
+  "M3T/DJI_0005_R.JPG": {
+   "embedded": "b597fe8fd3dd7bf1ed943b51ae6bd7641d5a9bd694e8b04bbd164c1e489e1658",
+   "randomParams": "99d15e79386424077ab9d893c8be65f2c0b9d39e49c24cb244696e52bdfb2991",
+   "distanceMax": 25.0,
+   "sets": [
+    {
+     "distance": 10.634552866203165,
+     "humidity": 91.39195920646398,
+     "emissivity": 0.6938152365348139,
+     "reflection": 8.73202409236719,
+     "ambient_temp": 44.4411406269173
+    },
+    {
+     "distance": 10.603851298622526,
+     "humidity": 19.143226486158,
+     "emissivity": 0.2861959792891442,
+     "reflection": 41.095920889436854,
+     "ambient_temp": 36.97911447594822
+    },
+    {
+     "distance": 16.43957144881768,
+     "humidity": 32.16942832909804,
+     "emissivity": 0.10304230773395683,
+     "reflection": 6.802482834410249,
+     "ambient_temp": 15.702267423964436
+    }
+   ]
+  },
+  "M30T/DJI_0001_R.JPG": {
+   "embedded": "5bc5dd8fddfa3476f892876b8d36879458c17eeae2b25edf5101193c16fb19c5",
+   "randomParams": "3acbb02a18b5477e3a6adc4f46ca7768c481cada024790d5fb7e843ae7b5128d",
+   "distanceMax": 25.0,
+   "sets": [
+    {
+     "distance": 3.7982972410070035,
+     "humidity": 44.54796089578682,
+     "emissivity": 0.18904967497944117,
+     "reflection": 7.575376444963773,
+     "ambient_temp": 75.33585470149616
+    },
+    {
+     "distance": 18.193764986155333,
+     "humidity": 7.729951714323281,
+     "emissivity": 0.11627959091168348,
+     "reflection": 47.46464466799469,
+     "ambient_temp": -37.28857953338847
+    },
+    {
+     "distance": 4.972908073837519,
+     "humidity": 39.06507818406481,
+     "emissivity": 0.565643623001862,
+     "reflection": 0.24334493643164024,
+     "ambient_temp": 13.27162696576336
+    }
+   ]
+  },
+  "M30T/DJI_0002_R.JPG": {
+   "embedded": "d5cbafde62e5242d1f973cee61fa4ad596ceab793f0bbb65f28e016a01b4970f",
+   "randomParams": "7714a9f278e1655de29db2670fde2ff9702a975d118830174b60c24ad6424d22",
+   "distanceMax": 25.0,
+   "sets": [
+    {
+     "distance": 20.653478899794962,
+     "humidity": 38.5405395230884,
+     "emissivity": 0.5308910111044123,
+     "reflection": 13.429689662928531,
+     "ambient_temp": -35.193027498680905
+    },
+    {
+     "distance": 6.322866334043373,
+     "humidity": 71.8227584903002,
+     "emissivity": 0.3815658309438534,
+     "reflection": 51.60364192294924,
+     "ambient_temp": -15.749472115730711
+    },
+    {
+     "distance": 10.682932608660984,
+     "humidity": 66.48383666800494,
+     "emissivity": 0.20431494765891506,
+     "reflection": 83.6089465912872,
+     "ambient_temp": 39.74418341175357
+    }
+   ]
+  },
+  "M3TD/DJI_0006_R.JPG": {
+   "embedded": "49a5e09b95280660d96cd0360485ae81dbdf0405d3d84ce9c488e2d325d3cbb2",
+   "randomParams": "5f52da6faf34f775689d7bd204eddcc2512ded969493d794aaa9047edc0b8473",
+   "distanceMax": 25.0,
+   "sets": [
+    {
+     "distance": 18.494615754923203,
+     "humidity": 14.981599873632751,
+     "emissivity": 0.9434357434736329,
+     "reflection": 19.854659504778,
+     "ambient_temp": -13.854959434585808
+    },
+    {
+     "distance": 12.67351663870879,
+     "humidity": 93.98053080175947,
+     "emissivity": 0.16825848117464573,
+     "reflection": -7.8757774376425616,
+     "ambient_temp": 29.986662978350125
+    },
+    {
+     "distance": 11.732855025246813,
+     "humidity": 69.11826114430765,
+     "emissivity": 0.9068042653434442,
+     "reflection": 10.462097485898497,
+     "ambient_temp": -36.3666438892851
+    }
+   ]
+  },
+  "M3TD/DJI_0007_R.JPG": {
+   "embedded": "32073f45f5795012ff0c8cd3d76acbaaff9a1370d55f0b5238b66f3b1940a7dd",
+   "randomParams": "aecf84ab41194f79c9708dde18dab4d9ed22efce5bae818813772915683ba66c",
+   "distanceMax": 25.0,
+   "sets": [
+    {
+     "distance": 20.713204260195507,
+     "humidity": 75.80143501906643,
+     "emissivity": 0.9671346865482586,
+     "reflection": 8.926735702662086,
+     "ambient_temp": 41.08597645301745
+    },
+    {
+     "distance": 5.0877298327407185,
+     "humidity": 10.988573975487373,
+     "emissivity": 0.4026078861891524,
+     "reflection": -34.883441790679115,
+     "ambient_temp": 9.33146314330741
+    },
+    {
+     "distance": 23.244294363195507,
+     "humidity": 17.075032695107076,
+     "emissivity": 0.7241523384217048,
+     "reflection": 50.549009051232304,
+     "ambient_temp": 42.79143288901466
+    }
+   ]
+  },
+  "M3TD/DJI_0008_R.JPG": {
+   "embedded": "48d408f21cbcdefb601d4895c1fa315643c7288113ccd17a361734661d6907a1",
+   "randomParams": "7b34890ea850a316c2bc613244a44b1ead858f3bedcb202e29fe81a30dc737dc",
+   "distanceMax": 25.0,
+   "sets": [
+    {
+     "distance": 13.26755673187601,
+     "humidity": 33.78625586867762,
+     "emissivity": 0.5552282144854499,
+     "reflection": -6.381059632346066,
+     "ambient_temp": 13.628444325316352
+    },
+    {
+     "distance": 18.670162131037152,
+     "humidity": 37.93325950781268,
+     "emissivity": 0.3887233353244966,
+     "reflection": 50.15552442213814,
+     "ambient_temp": 75.93967807447179
+    },
+    {
+     "distance": 22.31661946763153,
+     "humidity": 40.500392502330754,
+     "emissivity": 0.7243204882800229,
+     "reflection": 64.74257565593979,
+     "ambient_temp": 31.10920909130037
+    }
+   ]
+  },
+  "M3TD/DJI_0009_R.JPG": {
+   "embedded": "c9386063c0f87918cc51fa2271bfb1b6831cab60b038c718af74fc6e97811ef2",
+   "randomParams": "576c7d79d6cc6c7776dd75e0e34e3966f65ac4d595be393d9d9bfc566ba44b28",
+   "distanceMax": 25.0,
+   "sets": [
+    {
+     "distance": 6.5109720481259865,
+     "humidity": 80.69245833252656,
+     "emissivity": 0.7874878284553828,
+     "reflection": -1.1606992412364008,
+     "ambient_temp": 22.609311338476907
+    },
+    {
+     "distance": 14.964044490625911,
+     "humidity": 39.22037727982069,
+     "emissivity": 0.2492516930796523,
+     "reflection": 26.886577216310528,
+     "ambient_temp": 72.20652499262046
+    },
+    {
+     "distance": 6.530532333153567,
+     "humidity": 38.609832237004575,
+     "emissivity": 0.6625977131560317,
+     "reflection": 78.4001509861155,
+     "ambient_temp": -24.248616896372216
+    }
+   ]
+  },
+  "M3TD/DJI_0010_R.JPG": {
+   "embedded": "7b900ca31189a23e13ab23bfce5e39312e5a8e67cf0d8638579c51437559de81",
+   "randomParams": "29363ba7cd0a44ef76cb8c1b8f7d0ae7979a1d0a6cd0c430d784396cda763a84",
+   "distanceMax": 25.0,
+   "sets": [
+    {
+     "distance": 16.621288331558123,
+     "humidity": 23.239906381838296,
+     "emissivity": 0.11623849860452488,
+     "reflection": -20.716558814726252,
+     "ambient_temp": 24.63228896799552
+    },
+    {
+     "distance": 5.453030368692002,
+     "humidity": 14.262770319303101,
+     "emissivity": 0.6759340576939544,
+     "reflection": 27.868824610269087,
+     "ambient_temp": 54.865582199056234
+    },
+    {
+     "distance": 13.500452903829235,
+     "humidity": 70.78425945654088,
+     "emissivity": 0.8855151982681133,
+     "reflection": 3.577902646816682,
+     "ambient_temp": 26.980387391075823
+    }
+   ]
+  },
+  "M2EA/DJI_0001_R.JPG": {
+   "embedded": "4f9fc623bf4647d4cfc3f434dce0e90efa90b90f3225b2f16544d4895157b8fa",
+   "randomParams": "f53c9cc8ac0cd3f61d1470b70c766b8f7f518bd727fa9b1b04473389890b2f1c",
+   "distanceMax": 25.0,
+   "sets": [
+    {
+     "distance": 16.334398979250658,
+     "humidity": 60.438701597868835,
+     "emissivity": 0.2478370366291621,
+     "reflection": 36.642597268931695,
+     "ambient_temp": -22.824457410587208
+    },
+    {
+     "distance": 1.6304044977850323,
+     "humidity": 99.92784596909436,
+     "emissivity": 0.29658944132913345,
+     "reflection": -17.06179301649791,
+     "ambient_temp": 64.52383251164198
+    },
+    {
+     "distance": 9.838398331196538,
+     "humidity": 57.13800396545611,
+     "emissivity": 0.6105313945799258,
+     "reflection": 38.5276172195299,
+     "ambient_temp": 46.65514615518663
+    }
+   ]
+  },
+  "M2EA/DJI_0002_R.JPG": {
+   "embedded": "f045e1297b23ac17b27b35a697ff2fa42d1bd2930d9846c32c2500b09d01ed1d",
+   "randomParams": "ac53b7d4db98cd45051a5cf23cff6cef9478314634231beaf67c711073f81f5c",
+   "distanceMax": 25.0,
+   "sets": [
+    {
+     "distance": 22.513282965164468,
+     "humidity": 79.47575631162515,
+     "emissivity": 0.5558772136435695,
+     "reflection": 58.62055396212013,
+     "ambient_temp": 25.721037685731545
+    },
+    {
+     "distance": 3.874883307042822,
+     "humidity": 23.21410190868523,
+     "emissivity": 0.9243968683379931,
+     "reflection": 38.556036388896814,
+     "ambient_temp": -9.31721721809474
+    },
+    {
+     "distance": 24.171438760601852,
+     "humidity": 36.96431989747438,
+     "emissivity": 0.3702381322266066,
+     "reflection": 94.46484995078242,
+     "ambient_temp": -20.558694388599843
+    }
+   ]
+  },
+  "M2EA/DJI_0003_R.JPG": {
+   "embedded": "c7eaa84f28df0ad09634038bd7e19ec56ed6bb0a07b483ef796157d2a6535759",
+   "randomParams": "503a044c2076a5593081f953dbee45d103077669de3e137302d2ddfa8ca20281",
+   "distanceMax": 25.0,
+   "sets": [
+    {
+     "distance": 8.352036845995737,
+     "humidity": 44.70878702309229,
+     "emissivity": 0.6591601293256013,
+     "reflection": 88.97354994745126,
+     "ambient_temp": -13.3809927289999
+    },
+    {
+     "distance": 16.803903025535917,
+     "humidity": 59.84787974184442,
+     "emissivity": 0.6410358746380241,
+     "reflection": -19.35289138819366,
+     "ambient_temp": 13.839823185279016
+    },
+    {
+     "distance": 9.719499957062002,
+     "humidity": 56.948194093418344,
+     "emissivity": 0.3732536139799985,
+     "reflection": -15.266452936405127,
+     "ambient_temp": 47.678758933239905
+    }
+   ]
+  },
+  "M2EA/DJI_0004_R.JPG": {
+   "embedded": "771d4169447e810e1ea0bfdba3b2f1a218fe5f5f96927a6a28270e556b997d19",
+   "randomParams": "60fcad7a4be6d76b8e3332378b8bd283010897b4a38f42324b798a546e5d7a20",
+   "distanceMax": 25.0,
+   "sets": [
+    {
+     "distance": 4.080825704036506,
+     "humidity": 41.63440576846451,
+     "emissivity": 0.43672105103081976,
+     "reflection": -0.1610331454111389,
+     "ambient_temp": 3.6899476460252814
+    },
+    {
+     "distance": 12.11331280116644,
+     "humidity": 90.01438657122388,
+     "emissivity": 0.6161523825012439,
+     "reflection": 19.808736389130914,
+     "ambient_temp": 77.01383622528536
+    },
+    {
+     "distance": 4.679598756000989,
+     "humidity": 39.226321635277166,
+     "emissivity": 0.9789489626010913,
+     "reflection": -21.444539221451627,
+     "ambient_temp": -28.893011903058635
+    }
+   ]
+  },
+  "M2EA/DJI_0005_R.JPG": {
+   "embedded": "a087bbbc84b7bf5341e66bb3de630ef02da87a61239fbf5e79401f497a4723b0",
+   "randomParams": "6fafa84a4d3d9433b74a2437fa4c441fafac8fb18ac4d82e8796598b0b902b80",
+   "distanceMax": 25.0,
+   "sets": [
+    {
+     "distance": 1.6232326245110826,
+     "humidity": 14.53900931746274,
+     "emissivity": 0.6477990850805261,
+     "reflection": 16.224252964161643,
+     "ambient_temp": 11.303172785384035
+    },
+    {
+     "distance": 17.52335580106577,
+     "humidity": 64.177257838185,
+     "emissivity": 0.44610699672874365,
+     "reflection": -31.978641213172985,
+     "ambient_temp": 52.521131367367516
+    },
+    {
+     "distance": 10.856179767679485,
+     "humidity": 12.172536173531144,
+     "emissivity": 0.6424601774360792,
+     "reflection": 88.62376143803596,
+     "ambient_temp": -9.155503633359036
+    }
+   ]
+  },
+  "H20N/DJI_0001_R.JPG": {
+   "embedded": "70edbfd5c11b68f31be2a7b657daab53b92091f368ea99c65766a69c7739a35c",
+   "randomParams": "9cb8c53c204ab12455eaf7bffc279b196cae219bfe4a2001a612d55ae2c4fd2e",
+   "distanceMax": 25.0,
+   "sets": [
+    {
+     "distance": 17.748205412461928,
+     "humidity": 66.41362807911509,
+     "emissivity": 0.6143465388633872,
+     "reflection": 10.298953399649086,
+     "ambient_temp": 19.853751315244175
+    },
+    {
+     "distance": 19.28513364256566,
+     "humidity": 49.915652213207714,
+     "emissivity": 0.8876025024323709,
+     "reflection": -20.174072291043142,
+     "ambient_temp": 72.23364118186551
+    },
+    {
+     "distance": 10.167714990635204,
+     "humidity": 73.99519585565784,
+     "emissivity": 0.6112366160080098,
+     "reflection": 51.058809905518714,
+     "ambient_temp": 62.424158980620945
+    }
+   ]
+  },
+  "H20N/DJI_0003_R.JPG": {
+   "embedded": "a0f3d2df628de5cb5f4222c7134370de120c7b0ec1626b07e9d8ec7bf639597b",
+   "randomParams": "4300af943683d97c3515723a3c91cbd5b119a9cceb5b630c1a5dcb32135bf7a3",
+   "distanceMax": 25.0,
+   "sets": [
+    {
+     "distance": 2.6085831413787384,
+     "humidity": 54.25754951933251,
+     "emissivity": 0.1108297279078955,
+     "reflection": 90.54375776066576,
+     "ambient_temp": 28.033230643548862
+    },
+    {
+     "distance": 17.600586096593894,
+     "humidity": 29.749777721642225,
+     "emissivity": 0.198595395624419,
+     "reflection": -24.06616123332679,
+     "ambient_temp": 61.37569025198313
+    },
+    {
+     "distance": 8.261008502595878,
+     "humidity": 32.77615251348788,
+     "emissivity": 0.26863306455989344,
+     "reflection": 88.27033231492933,
+     "ambient_temp": -13.241621280599215
+    }
+   ]
+  },
+  "H20N/DJI_0005_R.JPG": {
+   "embedded": "96b1a222c1cf4b6602e9c144bd490ba156bd0b50f97c839c4355abe9ed8d4a22",
+   "randomParams": "412bba2ccf38cff94facd5ceb5b1c0b9665bb88d19f96c43faddadbd3fe45c87",
+   "distanceMax": 25.0,
+   "sets": [
+    {
+     "distance": 23.991078056352492,
+     "humidity": 56.26215946292015,
+     "emissivity": 0.8449025306735197,
+     "reflection": -1.9137139415948141,
+     "ambient_temp": -24.745497470642835
+    },
+    {
+     "distance": 17.65779366022921,
+     "humidity": 56.476414001558375,
+     "emissivity": 0.463796614982101,
+     "reflection": -14.078888752030466,
+     "ambient_temp": -0.7585873746722811
+    },
+    {
+     "distance": 6.186991435676006,
+     "humidity": 21.602312382150277,
+     "emissivity": 0.5696836152670564,
+     "reflection": 80.0131616868015,
+     "ambient_temp": 22.967673130943822
+    }
+   ]
+  },
+  "H20N/DJI_0002_R.JPG": {
+   "embedded": "b5c942e1f62151cb702e7a5d436c9ffc069a3d5df1dd4c3c759bfc3cc788112d",
+   "randomParams": "192c8ab51fc6c43d876fbf0dea3379dc92a209e4664219b74d9b0f94b51574e8",
+   "distanceMax": 300.0,
+   "sets": [
+    {
+     "distance": 225.66805706290677,
+     "humidity": 1.7332897197032309,
+     "emissivity": 0.9326190537527376,
+     "reflection": 18.97801143492522,
+     "ambient_temp": -19.70402045222254
+    },
+    {
+     "distance": 15.609449262102215,
+     "humidity": 72.16534297132887,
+     "emissivity": 0.6852635553322379,
+     "reflection": 64.44879785878541,
+     "ambient_temp": -39.21130522272925
+    },
+    {
+     "distance": 80.12341709298448,
+     "humidity": 68.52293676878115,
+     "emissivity": 0.7570965988565076,
+     "reflection": 65.51548234647922,
+     "ambient_temp": -10.195505786924382
+    }
+   ]
+  },
+  "H20N/DJI_0004_R.JPG": {
+   "embedded": "afe0188dde23c2bb6e5dc1336534227582523950e70afc3429c20f9122179176",
+   "randomParams": "5b08bc275a2e0612973da938707277f21516a8426d3a051cce6db1712aa926a8",
+   "distanceMax": 300.0,
+   "sets": [
+    {
+     "distance": 68.09412997439898,
+     "humidity": 63.869012185667174,
+     "emissivity": 0.5394423795189285,
+     "reflection": 91.02546459364166,
+     "ambient_temp": -9.705605262653634
+    },
+    {
+     "distance": 19.16062647038228,
+     "humidity": 65.85885862613185,
+     "emissivity": 0.8069092732598133,
+     "reflection": 22.79081360266713,
+     "ambient_temp": 31.251094565894803
+    },
+    {
+     "distance": 190.06811596892314,
+     "humidity": 63.19487563775135,
+     "emissivity": 0.3802564166412018,
+     "reflection": -30.71297001080412,
+     "ambient_temp": 27.76778302029099
+    }
+   ]
+  }
+ }
+}
