@@ -26,3 +26,33 @@ export function parseDjiName(name: string): DjiName {
 export function pairKey(name: string): string | null {
   return parseDjiName(name).key;
 }
+
+export interface Frame35 {
+  width: number;
+  height: number;
+  /** Distancia focal equivalente en 35 mm, si se conoce. */
+  focal35?: number;
+}
+
+/** Dónde dibujar la foto visible, en coordenadas de la termografía: esquina superior izquierda y escala. */
+export interface Placement {
+  dx: number;
+  dy: number;
+  /** Píxeles térmicos por cada píxel de la foto. */
+  scale: number;
+}
+
+/**
+ * Ubicación inicial de la foto visible sobre la termografía. Si se conocen las dos focales equivalentes,
+ * iguala el ángulo que cubre cada píxel (las cámaras del dron apuntan casi al mismo centro); si no, ajusta
+ * la foto para que cubra la termografía completa. Es un punto de partida: el ajuste fino es manual.
+ */
+export function fusionPlacement(thermal: Frame35, visible: Frame35): Placement {
+  let scale: number;
+  if (thermal.focal35 && visible.focal35) {
+    scale = (thermal.focal35 * Math.hypot(thermal.width, thermal.height)) / (visible.focal35 * Math.hypot(visible.width, visible.height));
+  } else {
+    scale = Math.max(thermal.width / visible.width, thermal.height / visible.height);
+  }
+  return { scale, dx: (thermal.width - visible.width * scale) / 2, dy: (thermal.height - visible.height * scale) / 2 };
+}

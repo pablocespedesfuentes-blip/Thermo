@@ -1,13 +1,14 @@
 import { computed, signal } from '@preact/signals';
+import type { CustomCriterion } from '../core/analysis';
+import type { Placement } from '../core/files';
 import type { ImageMetadata } from '../core/metadata';
 import type { MeasureParams } from '../core/radiometry';
 import type { FrameWarning, ParamLimits, ThermalFrame } from '../core/rjpeg';
-import { temperaturesFor } from '../core/rjpeg';
 import type { Shape, ShapeType } from '../core/roi';
 import type { TempUnit } from '../core/units';
-import type { Isotherm } from '../core/render';
+import { objectProfile, type Isotherm, type ObjectProfile } from '../core/render';
 import { buildPaletteLut, paletteById } from '../core/palettes';
-import { computeDeltas, computeResults, emissivityCache, rangeFor, type DeltaResult, type MeasurementResult } from './compute';
+import { computeDeltas, computeResults, computeTemps, emissivityCache, maskFor, rangeFor, type DeltaResult, type MeasurementResult } from './compute';
 
 /** Una medición dibujada sobre una imagen. */
 export interface Measurement {
@@ -35,6 +36,8 @@ export interface ImageSummary {
   mean: number;
   /** Temperatura típica del objeto (mediana, sin contar un fondo frío como el cielo). */
   objectMedian: number;
+  /** Cuánto supera el punto más caliente a la temperatura típica del objeto: sirve para cribar un lote. */
+  excess: number;
 }
 
 /** Una termografía cargada, con su análisis. */
@@ -56,12 +59,18 @@ export interface ImageDoc {
   measurements: Measurement[];
   reference: Reference;
   notes: string;
+  /** Las áreas no cuentan los píxeles del fondo frío (el cielo). */
+  ignoreBackground: boolean;
+  /** Carga del circuito durante la inspección, en % de la nominal; null si no se informó. */
+  loadPercent: number | null;
   /** Foto visible asociada. */
   visibleId: string | null;
+  /** Ubicación de la foto visible sobre la termografía, si se ajustó a mano. */
+  fusion: Placement | null;
   summary: ImageSummary | null;
   /** Miniatura (data URL). */
   thumb: string | null;
-  /** true en la imagen de ejemplo que trae Thermo. */
+  /** true en la imagen de ejemplo que trae la aplicación. */
   demo?: boolean;
 }
 
@@ -73,6 +82,10 @@ export interface VisibleDoc {
   url: string;
   /** Clave de emparejamiento por nombre, si el nombre la trae. */
   key: string | null;
+  width: number;
+  height: number;
+  /** Distancia focal equivalente en 35 mm, si el archivo la trae. */
+  focal35?: number;
 }
 
 /** Archivo que no se pudo abrir, con el motivo. */
@@ -83,6 +96,8 @@ export interface LoadFailure {
 
 export type Tool = 'select' | ShapeType;
 export type RangeMode = 'object' | 'percentile' | 'full' | 'manual';
+/** 'thermal': solo la termografía · 'split': foto visible al lado · 'fusion': termografía sobre la foto. */
+export type CompareMode = 'thermal' | 'split' | 'fusion';
 
 export interface DisplaySettings {
   paletteId: string;
@@ -97,6 +112,12 @@ export interface DisplaySettings {
   /** Mostrar etiquetas y marcadores sobre la imagen. */
   showLabels: boolean;
   showExtremes: boolean;
+  /** Fusión: opacidad de la termografía sobre la foto (0–1). */
+  fusionOpacity: number;
+  /** Fusión: mostrar la termografía solo donde supera una parte de la escala. */
+  fusionHotOnly: boolean;
+  /** Fusión «solo lo caliente»: fracción de la escala desde la que se muestra (0–1). */
+  fusionHotFrom: number;
 }
 
 export interface ReportSettings {
@@ -114,6 +135,12 @@ export interface AppSettings {
   pixelPitch: number;
   criterionSimilar: string;
   criterionAmbient: string;
+  /** Criterio de severidad definido por el usuario. */
+  customCriterion: CustomCriterion | null;
+  /** Exponente de la corrección por carga (1,6 a 2). */
+  loadExponent: number;
+  /** Recortar las temperaturas bajo −20 °C, como hace el SDK reciente de DJI. */
+  clampLow: boolean;
   report: ReportSettings;
 }
 
@@ -131,6 +158,9 @@ const DEFAULT_DISPLAY: DisplaySettings = {
   smooth: false,
   showLabels: true,
   showExtremes: true,
+  fusionOpacity: 0.65,
+  fusionHotOnly: false,
+  fusionHotFrom: 0.5,
 };
 
 const DEFAULT_SETTINGS: AppSettings = {
@@ -138,6 +168,9 @@ const DEFAULT_SETTINGS: AppSettings = {
   pixelPitch: 12,
   criterionSimilar: 'neta-similar',
   criterionAmbient: 'neta-ambient',
+  customCriterion: null,
+  loadExponent: 2,
+  clampLow: false,
   report: { title: 'Informe de inspección termográfica', company: '', site: '', inspector: '', logo: null },
 };
 
@@ -170,17 +203,16 @@ export const currentId = signal<string | null>(null);
 export const selectedId = signal<string | null>(null);
 export const tool = signal<Tool>('select');
 export const view = signal<'analysis' | 'library'>('analysis');
-/** 'thermal': solo la termografía; 'split': termografía y foto visible lado a lado. */
-export const compare = signal<'thermal' | 'split'>('thermal');
+export const compare = signal<CompareMode>('thermal');
+/** En la vista de fusión: arrastrar y la rueda mueven y escalan la foto en vez de la imagen. */
+export const aligning = signal(false);
 export const display = signal<DisplaySettings>(load(DISPLAY_KEY, DEFAULT_DISPLAY));
-export const settings = signal<AppSettings>({
-  ...load(SETTINGS_KEY, DEFAULT_SETTINGS),
-  report: { ...DEFAULT_SETTINGS.report, ...load(SETTINGS_KEY, DEFAULT_SETTINGS).report },
-});
+const loadedSettings = load(SETTINGS_KEY, DEFAULT_SETTINGS);
+export const settings = signal<AppSettings>({ ...loadedSettings, report: { ...DEFAULT_SETTINGS.report, ...loadedSettings.report } });
 /** Datos crudos de la imagen actual (se cargan de forma asíncrona al cambiar de imagen). */
 export const currentFrame = signal<{ id: string; frame: ThermalFrame } | null>(null);
-/** Progreso de carga de archivos. */
-export const loading = signal<{ done: number; total: number } | null>(null);
+/** Progreso de carga de archivos o de un trabajo sobre el lote. */
+export const loading = signal<{ done: number; total: number; label?: string } | null>(null);
 /** Temperatura bajo el cursor. */
 export const hover = signal<{ x: number; y: number; temp: number } | null>(null);
 export const dialog = signal<null | 'report' | 'settings' | 'about' | 'materials' | 'failures'>(null);
@@ -222,10 +254,10 @@ function paramsKey(p: MeasureParams): string {
   return `${p.emissivity}|${p.distance}|${p.humidity}|${p.reflected}|${p.ambient}`;
 }
 
-/** Parámetros de la imagen actual, como valor estable mientras no cambien. */
 const currentParams = computed<MeasureParams | null>(() => currentDoc.value?.params ?? null);
 /** Cambia solo cuando cambian los valores: así la imagen no se recalcula al editar mediciones o notas. */
 const currentParamsKey = computed(() => (currentParams.value ? paramsKey(currentParams.value) : ''));
+const clampLow = computed(() => settings.value.clampLow);
 
 /** Temperaturas (°C) de todos los píxeles de la imagen actual con sus parámetros. */
 export const temps = computed<Float32Array | null>(() => {
@@ -233,27 +265,35 @@ export const temps = computed<Float32Array | null>(() => {
   if (currentParamsKey.value === '') return null;
   const p = currentParams.peek();
   if (!f || !p) return null;
-  return temperaturesFor(f, p);
+  return computeTemps(f, p, clampLow.value);
 });
 
 /** Temperaturas con otra emisividad para la imagen actual (mediciones con emisividad propia). */
 const withEmissivity = computed<((e: number) => Float32Array) | null>(() => {
   const f = frame.value;
   if (currentParamsKey.value === '' || !f) return null;
-  return emissivityCache(f, currentParams.peek()!);
+  return emissivityCache(f, currentParams.peek()!, clampLow.value);
 });
+
+/** Separación entre objeto y fondo de la imagen actual. */
+export const profile = computed<ObjectProfile | null>(() => (temps.value ? objectProfile(temps.value) : null));
 
 /** Escala de color en uso (°C). */
 export const range = computed<{ min: number; max: number }>(() => rangeFor(temps.value, display.value));
 
 export const paletteLut = computed(() => buildPaletteLut(paletteById(display.value.paletteId), display.value.invert));
 
+const ignoreBackground = computed(() => currentDoc.value?.ignoreBackground ?? false);
+const measurementList = computed(() => currentDoc.value?.measurements ?? null);
+
 export const results = computed<MeasurementResult[]>(() => {
-  const doc = currentDoc.value;
   const base = temps.value;
   const cache = withEmissivity.value;
-  if (!doc || !base || !cache) return [];
-  return computeResults(doc, base, cache);
+  const list = measurementList.value;
+  const doc = currentDoc.peek();
+  if (!doc || !base || !cache || !list) return [];
+  const mask = ignoreBackground.value ? maskFor(base, doc.width, doc.height, profile.value?.cutoff ?? -Infinity) : null;
+  return computeResults(doc, base, cache, mask);
 });
 
 /** ΔT y severidad de cada medición respecto de la referencia de la imagen actual. */

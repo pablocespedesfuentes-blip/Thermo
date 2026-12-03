@@ -60,3 +60,14 @@ export function joinSegments(segments: JpegSegment[], marker: number): Uint8Arra
   }
   return out;
 }
+
+/** Ancho y alto de la imagen, leídos del marcador SOF; null si no está entre los segmentos. */
+export function jpegSize(segments: JpegSegment[]): { width: number; height: number } | null {
+  for (const s of segments) {
+    // SOF0…SOF15, salvo DHT (C4), JPG (C8) y DAC (CC)
+    if (s.marker >= 0xc0 && s.marker <= 0xcf && s.marker !== 0xc4 && s.marker !== 0xc8 && s.marker !== 0xcc && s.data.length >= 5) {
+      return { height: (s.data[1] << 8) | s.data[2], width: (s.data[3] << 8) | s.data[4] };
+    }
+  }
+  return null;
+}

@@ -165,8 +165,18 @@ export function shapeIndices(shape: Shape, width: number, height: number): numbe
   return out;
 }
 
-/** Estadísticas de temperatura dentro de la forma; null si no contiene ningún píxel con dato. */
-export function shapeStats(temps: Float32Array, width: number, height: number, shape: Shape): RoiStats | null {
+/**
+ * Estadísticas de temperatura dentro de la forma; null si no contiene ningún píxel con dato.
+ * @param accept si se indica, solo se cuentan los píxeles para los que devuelve true
+ *               (por ejemplo, para dejar fuera el cielo que queda dentro de un rectángulo).
+ */
+export function shapeStats(
+  temps: Float32Array,
+  width: number,
+  height: number,
+  shape: Shape,
+  accept?: (index: number) => boolean,
+): RoiStats | null {
   let count = 0;
   let sum = 0;
   let sumSq = 0;
@@ -176,7 +186,7 @@ export function shapeStats(temps: Float32Array, width: number, height: number, s
   let maxAt: Point = { x: 0, y: 0 };
   forEachPixel(shape, width, height, (index, x, y) => {
     const t = temps[index];
-    if (t !== t) return;
+    if (t !== t || (accept && !accept(index))) return;
     count++;
     sum += t;
     sumSq += t * t;
@@ -193,6 +203,39 @@ export function shapeStats(temps: Float32Array, width: number, height: number, s
   const mean = sum / count;
   const variance = Math.max(0, sumSq / count - mean * mean);
   return { count, min, max, mean, std: Math.sqrt(variance), minAt, maxAt };
+}
+
+/**
+ * Máscara del objeto frente al fondo: 0 = fondo (bajo el umbral), 1 = borde, 2 = interior.
+ * Un píxel de borde toca al fondo por alguno de sus cuatro lados; en una cámara térmica esos píxeles
+ * son mezcla de objeto y cielo, y su temperatura no es la de ninguno de los dos.
+ */
+export function objectMask(temps: Float32Array, width: number, height: number, cutoff: number): Uint8Array {
+  const mask = new Uint8Array(width * height);
+  for (let i = 0; i < mask.length; i++) mask[i] = temps[i] >= cutoff ? 2 : 0;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const i = y * width + x;
+      if (mask[i] === 0) continue;
+      const touchesBackground =
+        (x > 0 && mask[i - 1] === 0) || (x < width - 1 && mask[i + 1] === 0) || (y > 0 && mask[i - width] === 0) || (y < height - 1 && mask[i + width] === 0);
+      if (touchesBackground) mask[i] = 1;
+    }
+  }
+  return mask;
+}
+
+/**
+ * Estadísticas de una forma sin contar el fondo.
+ * El promedio, la mínima y la dispersión salen del interior del objeto, sin los bordes mezclados con el cielo.
+ * La máxima considera también los bordes: un punto caliente en un conductor delgado no tiene interior.
+ * Si la forma solo contiene estructuras delgadas, se usan sus píxeles de borde.
+ */
+export function objectStats(temps: Float32Array, width: number, height: number, shape: Shape, mask: Uint8Array): RoiStats | null {
+  const object = shapeStats(temps, width, height, shape, (index) => mask[index] > 0);
+  if (!object) return null;
+  const interior = shapeStats(temps, width, height, shape, (index) => mask[index] === 2);
+  return interior ? { ...interior, max: object.max, maxAt: object.maxAt } : object;
 }
 
 /** Temperatura interpolada en una coordenada continua (bilineal entre centros de píxel). */

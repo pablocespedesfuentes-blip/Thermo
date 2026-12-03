@@ -1,3 +1,4 @@
+import type { Placement } from '../core/files';
 import { renderRgba } from '../core/render';
 import { formatNumber, toUnit, UNIT_SYMBOL, type TempUnit } from '../core/units';
 import { drawOverlay, type OverlayItem } from '../ui/overlay';
@@ -18,6 +19,8 @@ export interface AnnotateInput {
   withScale: boolean;
   /** Texto de pie (nombre de archivo, fecha, parámetros). */
   footer?: string;
+  /** Foto visible que va debajo de la termografía (vista de fusión). */
+  fusion?: { image: CanvasImageSource; placement: Placement; width: number; height: number };
 }
 
 const ACCENT = '#4EC5B1';
@@ -36,6 +39,10 @@ export function renderAnnotated(input: AnnotateInput): HTMLCanvasElement {
   const sctx = source.getContext('2d')!;
   const data = sctx.createImageData(width, height);
   renderRgba(temps, { min: range.min, max: range.max, lut, isotherm: display.isothermOn ? display.isotherm : null }, data.data);
+  if (input.fusion && display.fusionHotOnly) {
+    const from = range.min + display.fusionHotFrom * (range.max - range.min);
+    for (let i = 0; i < temps.length; i++) if (!(temps[i] >= from)) data.data[i * 4 + 3] = 0;
+  }
   sctx.putImageData(data, 0, 0);
 
   const canvas = document.createElement('canvas');
@@ -44,9 +51,22 @@ export function renderAnnotated(input: AnnotateInput): HTMLCanvasElement {
   const ctx = canvas.getContext('2d')!;
   ctx.fillStyle = '#101317';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
+  if (input.fusion) {
+    const { image, placement: p } = input.fusion;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 0, imgW, imgH);
+    ctx.clip();
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(image, p.dx * k, p.dy * k, input.fusion.width * p.scale * k, input.fusion.height * p.scale * k);
+    ctx.restore();
+    ctx.globalAlpha = display.fusionHotOnly ? 1 : display.fusionOpacity;
+  }
   ctx.imageSmoothingEnabled = display.smooth;
   ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(source, 0, 0, imgW, imgH);
+  ctx.globalAlpha = 1;
 
   ctx.save();
   ctx.beginPath();

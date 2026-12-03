@@ -1,15 +1,19 @@
 import type { ComponentChildren } from 'preact';
-import { useMemo } from 'preact/hooks';
+import { useMemo, useState } from 'preact/hooks';
 import { measurableSize, pixelFootprint } from '../core/analysis';
 import { PALETTES, buildPaletteLut } from '../core/palettes';
 import { lineProfile, shapeIndices } from '../core/roi';
 import { formatCount, formatDelta, formatNumber, formatTemp, fromUnit, toUnit, UNIT_SYMBOL } from '../core/units';
 import {
   applyParamsTo,
+  calibrateEmissivity,
   clearMeasurements,
   detectHotspots,
   removeMeasurement,
   resetParams,
+  setFusion,
+  setIgnoreBackground,
+  setLoadPercent,
   setNotes,
   setParams,
   setReference,
@@ -20,14 +24,19 @@ import { Histogram, Profile } from './charts';
 import { criterionFor } from './compute';
 import { IconFlame, IconStar, IconTrash, IconWarning } from './icons';
 import { SEVERITY_COLORS } from './overlay';
+import type { MeasurementResult } from './compute';
 import {
+  aligning,
+  compare,
   currentDoc,
+  currentVisible,
   deltas,
   dialog,
   display,
   images,
   notify,
   panelTab,
+  profile,
   range,
   results,
   selectedId,
@@ -357,6 +366,11 @@ function MeasurementsSection({ doc }: { doc: ImageDoc }) {
           <p class="table-unit">Temperaturas en {UNIT_SYMBOL[unit]}</p>
         </div>
       )}
+      {profile.value?.hasBackground && (
+        <div title="Las líneas y áreas dejan fuera los píxeles del fondo frío: así el promedio y el mínimo corresponden al objeto y no al cielo.">
+          <Toggle id="m-ignore-bg" label="Excluir el cielo de las áreas" checked={doc.ignoreBackground} onChange={(on) => setIgnoreBackground(doc.id, on)} />
+        </div>
+      )}
       {selected && (
         <div class="detail">
           <div class="detail-head">
@@ -422,7 +436,16 @@ function MeasurementsSection({ doc }: { doc: ImageDoc }) {
               )}
             </dl>
           )}
-          {deltaMap.get(selected.m.id) && <p class="note">{deltaMap.get(selected.m.id)!.classification.action}</p>}
+          {deltaMap.get(selected.m.id) && (
+            <p class="note">
+              {deltaMap.get(selected.m.id)!.corrected !== null && (
+                <>
+                  A plena carga: <strong>{formatDelta(deltaMap.get(selected.m.id)!.corrected!, unit)}</strong> (estimado).{' '}
+                </>
+              )}
+              {deltaMap.get(selected.m.id)!.classification.action}
+            </p>
+          )}
           <div class="detail-row">
             <Toggle
               id="m-own-eps"
@@ -442,6 +465,7 @@ function MeasurementsSection({ doc }: { doc: ImageDoc }) {
               />
             )}
           </div>
+          <KnownTemperature result={selected} />
           {selected.m.shape.type === 'spot' && (
             <div class="detail-row">
               <span class="field-label">Tamaño del punto</span>
@@ -480,6 +504,52 @@ function MeasurementsSection({ doc }: { doc: ImageDoc }) {
         </div>
       )}
     </Section>
+  );
+}
+
+/** Ajusta la emisividad de una medición para que marque una temperatura conocida (método de la cinta). */
+function KnownTemperature({ result }: { result: MeasurementResult }) {
+  const unit = settings.value.unit;
+  const [open, setOpen] = useState(false);
+  const [value, setValue] = useState('');
+  if (!result.stats) return null;
+  const shape = result.m.shape;
+  const at = shape.type === 'spot' ? { x: shape.x, y: shape.y } : { x: result.stats.maxAt.x + 0.5, y: result.stats.maxAt.y + 0.5 };
+  const apply = () => {
+    const known = Number.parseFloat(value.replace(',', '.').replace('\u2212', '-'));
+    if (!Number.isFinite(known)) return;
+    const emissivity = calibrateEmissivity(result.m.id, fromUnit(known, unit), at);
+    if (emissivity === null) {
+      notify('Ninguna emisividad entre 0,10 y 1,00 da esa temperatura en este punto. Revisa la temperatura reflejada.', 'error');
+    } else {
+      notify(`Emisividad de ${result.m.label} ajustada a ${formatNumber(emissivity, 2)}.`);
+      setOpen(false);
+      setValue('');
+    }
+  };
+  if (!open) {
+    return (
+      <button class="link" type="button" onClick={() => setOpen(true)} title="Si conoces la temperatura real de este punto (termómetro de contacto, cinta de emisividad conocida), calcula la emisividad del material.">
+        Ajustar la emisividad a una temperatura conocida…
+      </button>
+    );
+  }
+  return (
+    <div class="known">
+      <label class="field" for="known-temp">
+        <span class="field-label">Temperatura real {shape.type === 'spot' ? 'del punto' : 'del máximo del área'}</span>
+        <span class="field-box">
+          <input id="known-temp" type="text" inputMode="decimal" value={value} onInput={(e) => setValue((e.currentTarget as HTMLInputElement).value)} onKeyDown={(e) => e.key === 'Enter' && apply()} />
+          <span class="field-suffix">{UNIT_SYMBOL[unit]}</span>
+        </span>
+      </label>
+      <button class="btn btn-primary btn-small" type="button" onClick={apply}>
+        Calcular
+      </button>
+      <button class="btn btn-ghost btn-small" type="button" onClick={() => setOpen(false)}>
+        Cancelar
+      </button>
+    </div>
   );
 }
 
@@ -523,6 +593,34 @@ function ReferenceSection({ doc }: { doc: ImageDoc }) {
           suffix={UNIT_SYMBOL[unit]}
           onCommit={(v) => setReference({ type: 'manual', value: fromUnit(v, unit) })}
         />
+      )}
+      {ref.type !== 'none' && (
+        <div class="load">
+          <label class="field" for="load-percent" title="Si la inspección se hizo con el circuito a carga parcial, la diferencia de temperatura se lleva a plena carga para clasificarla.">
+            <span class="field-label">Carga durante la inspección</span>
+            <span class="field-box">
+              <input
+                id="load-percent"
+                type="text"
+                inputMode="decimal"
+                placeholder="sin informar"
+                value={doc.loadPercent === null ? '' : formatNumber(doc.loadPercent, 0)}
+                onChange={(e) => {
+                  const v = Number.parseFloat((e.currentTarget as HTMLInputElement).value.replace(',', '.'));
+                  setLoadPercent(doc.id, Number.isFinite(v) && v > 0 ? Math.min(150, v) : null);
+                }}
+              />
+              <span class="field-suffix">% de la nominal</span>
+            </span>
+          </label>
+          {doc.loadPercent !== null && (
+            <p class={`note${doc.loadPercent < 40 ? ' is-warning' : ''}`}>
+              {doc.loadPercent < 40
+                ? 'Con menos de 40 % de carga la estimación a plena carga es poco confiable.'
+                : `La severidad se evalúa con el ΔT estimado a plena carga: ΔT × (100 / ${formatNumber(doc.loadPercent, 0)})^${formatNumber(settings.value.loadExponent, 1)}.`}
+            </p>
+          )}
+        </div>
       )}
       {ref.type !== 'none' && (
         <div class="criterion">
@@ -697,6 +795,60 @@ function IsothermSection() {
   );
 }
 
+function FusionSection({ doc }: { doc: ImageDoc }) {
+  const visible = currentVisible.value;
+  const d = display.value;
+  const mode = compare.value;
+  if (!visible) return null;
+  const setMode = (m: typeof mode) => {
+    compare.value = m;
+    if (m !== 'fusion') aligning.value = false;
+  };
+  return (
+    <Section title="Foto visible">
+      <div class="seg" role="radiogroup" aria-label="Cómo mostrar la foto visible">
+        {(
+          [
+            ['thermal', 'Solo térmica'],
+            ['split', 'Al lado'],
+            ['fusion', 'Fusión'],
+          ] as const
+        ).map(([m, label]) => (
+          <button key={m} type="button" role="radio" aria-checked={mode === m} class={`chip${mode === m ? ' is-on' : ''}`} onClick={() => setMode(m)}>
+            {label}
+          </button>
+        ))}
+      </div>
+      {mode === 'fusion' && (
+        <>
+          <Toggle id="fusion-hot" label="Mostrar solo lo caliente sobre la foto" checked={d.fusionHotOnly} onChange={(fusionHotOnly) => updateDisplay({ fusionHotOnly })} />
+          {d.fusionHotOnly ? (
+            <label class="field" for="fusion-from">
+              <span class="field-label">Desde el {Math.round(d.fusionHotFrom * 100)} % de la escala</span>
+              <input id="fusion-from" class="slider" type="range" min={0} max={0.95} step={0.01} value={d.fusionHotFrom} onInput={(e) => updateDisplay({ fusionHotFrom: Number((e.currentTarget as HTMLInputElement).value) })} />
+            </label>
+          ) : (
+            <label class="field" for="fusion-opacity">
+              <span class="field-label">Opacidad de la termografía: {Math.round(d.fusionOpacity * 100)} %</span>
+              <input id="fusion-opacity" class="slider" type="range" min={0.05} max={1} step={0.01} value={d.fusionOpacity} onInput={(e) => updateDisplay({ fusionOpacity: Number((e.currentTarget as HTMLInputElement).value) })} />
+            </label>
+          )}
+          <Toggle id="fusion-align" label="Alinear la foto con el mouse" checked={aligning.value} onChange={(on) => (aligning.value = on)} />
+          {doc.fusion && (
+            <button class="link" type="button" onClick={() => setFusion(doc.id, null)}>
+              Volver a la alineación estimada
+            </button>
+          )}
+          <p class="note">
+            La posición inicial se estima con las focales de las dos cámaras. Las cámaras del dron no apuntan exactamente al mismo punto, así que el ajuste fino se
+            hace a mano y queda guardado con la imagen.
+          </p>
+        </>
+      )}
+    </Section>
+  );
+}
+
 function ViewSection() {
   const d = display.value;
   return (
@@ -836,6 +988,7 @@ export function SidePanel() {
           <>
             <PaletteSection />
             <IsothermSection />
+            <FusionSection doc={doc} />
             <ViewSection />
           </>
         ) : (

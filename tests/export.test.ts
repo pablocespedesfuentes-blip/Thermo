@@ -98,6 +98,19 @@ describe('proyecto guardado', () => {
     expect(parseProject(serializeProject(project))).toEqual(project);
   });
 
+  it('conserva la exclusión de fondo, la carga y la alineación de la foto', () => {
+    const extra: ProjectFile = {
+      ...project,
+      images: { 'a.jpg': { ignoreBackground: false, loadPercent: 65, fusion: { dx: -12.5, dy: 3, scale: 0.31 } } },
+    };
+    expect(parseProject(serializeProject(extra)).images['a.jpg']).toEqual(extra.images['a.jpg']);
+  });
+
+  it('descarta una carga o una alineación inválidas', () => {
+    const text = JSON.stringify({ ...project, images: { 'a.jpg': { loadPercent: -5, fusion: { dx: 1, dy: 2, scale: 0 } } } });
+    expect(parseProject(text).images['a.jpg']).toEqual({});
+  });
+
   it('rechaza un archivo que no es un proyecto de Thermo', () => {
     expect(() => parseProject('{"hola": 1}')).toThrow(/proyecto de Thermo/);
     expect(() => parseProject('no es json')).toThrow(/proyecto de Thermo/);

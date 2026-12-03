@@ -181,6 +181,33 @@ export function classifyDelta(deltaT: number, criterion: Criterion): Classificat
   return { severity: criterion.levels.length, label: last.label, action: last.action };
 }
 
+/** Criterio definido por el usuario, tal como se guarda en los ajustes (el último nivel no tiene tope). */
+export interface CustomCriterion {
+  name: string;
+  normalBelow: number;
+  levels: Array<{ label: string; upTo: number | null; action: string }>;
+}
+
+/** Convierte el criterio guardado por el usuario en uno utilizable por classifyDelta. */
+export function criterionFromCustom(custom: CustomCriterion): Criterion {
+  const levels = custom.levels
+    .map((l) => ({ label: l.label, action: l.action, upTo: l.upTo === null || !Number.isFinite(l.upTo) ? Infinity : l.upTo }))
+    .sort((a, b) => a.upTo - b.upTo);
+  if (levels.length > 0) levels[levels.length - 1].upTo = Infinity;
+  return { id: 'custom', name: custom.name || 'Criterio propio', basis: 'similar', normalBelow: custom.normalBelow, levels };
+}
+
+/**
+ * Lleva una diferencia de temperatura medida con carga parcial a la que habría a plena carga.
+ * El calentamiento de una conexión crece aproximadamente con el cuadrado de la corriente:
+ * ΔT₁₀₀ = ΔT × (100 / carga %)ⁿ, con n entre 1,6 y 2 según la norma que se siga.
+ * Es una estimación: bajo un 40 % de carga pierde confiabilidad.
+ */
+export function loadCorrectedDelta(delta: number, loadPercent: number | null, exponent: number): number {
+  if (loadPercent === null || !(loadPercent > 0) || !(delta > 0)) return delta;
+  return delta * (100 / loadPercent) ** exponent;
+}
+
 // ---------------------------------------------------------------------------------------------
 // Resolución espacial
 

@@ -77,7 +77,11 @@ async function main() {
   const rows = () => page.locator('.mtable tbody tr');
   const rowText = async (label) => (await page.locator('.mtable tbody tr', { has: page.locator('th', { hasText: new RegExp(`^${label}`) }) }).first().innerText()).replace(/\s+/g, ' ');
   async function download(action) {
-    const [d] = await Promise.all([page.waitForEvent('download', { timeout: 30000 }), action()]);
+    const [d] = await Promise.all([page.waitForEvent('download', { timeout: 30000 }), action()]).catch(async (err) => {
+      // Si no llega la descarga, lo que haya dicho la aplicación explica por qué.
+      const toasts = await page.locator('.toast').allInnerTexts().catch(() => []);
+      throw new Error(`${err.message}\n  avisos: ${toasts.join(' | ') || '—'}\n  consola: ${errors.join(' | ') || '—'}`);
+    });
     const path = join(OUT, d.suggestedFilename());
     await d.saveAs(path);
     return path;
@@ -95,6 +99,16 @@ async function main() {
   check('abre con la imagen de ejemplo, marcada como tal', (await page.locator('.status').innerText()).includes('ejemplo sintético'));
   check('el ejemplo trae tres mediciones', (await rows().count()) === 3);
   check('el conector caliente del ejemplo queda clasificado', (await page.locator('.sev-chip').innerText()).includes('Discrepancia mayor'));
+  const demoR1 = await rowText('R1');
+  // El cielo del ejemplo está bajo −29 °C y los aisladores cerca de 11 °C. Con el cielo dentro del
+  // rectángulo el promedio sería negativo; sin él, promedio y mínima quedan en el objeto.
+  const demoMean = num(demoR1.trim().split(' ')[2]);
+  const demoMin = num(demoR1.trim().split(' ')[3]);
+  check('en el ejemplo, el rectángulo sobre los aisladores no cuenta el cielo (promedio sobre 10 °C, mínima lejos del cielo)', demoMean > 10 && demoMin > -25, demoR1);
+  await page.locator('label[for="m-ignore-bg"]').click();
+  await page.waitForFunction(() => /\u2212\d/.test(document.querySelector('.mtable tbody tr:nth-child(3)')?.textContent ?? ''), null, { timeout: 5000 }).catch(() => {});
+  check('al desactivar «Excluir el cielo», el mínimo vuelve a ser el del cielo', num((await rowText('R1')).trim().split(' ')[3]) < -20, await rowText('R1'));
+  await page.locator('label[for="m-ignore-bg"]').click();
   await page.screenshot({ path: join(OUT, '01-ejemplo.png') });
 
   // ------------------------------------------------------------------ 2. Abrir muestras reales
@@ -156,6 +170,27 @@ async function main() {
   await page.locator('.mtable tbody tr').nth(1).click();
   check('+4,7 °C entre similares = deficiencia probable', (await page.locator('.sev-chip').innerText()).includes('Deficiencia probable'));
 
+  await page.fill('#load-percent', '50');
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => document.querySelector('.detail')?.textContent.includes('A plena carga'), null, { timeout: 5000 }).catch(() => {});
+  const detail = (await page.locator('.detail').innerText()).replace(/\s+/g, ' ');
+  check('con 50 % de carga, +4,7 °C equivale a +19,0 °C a plena carga', detail.includes('+19,0'), detail);
+  check('y la severidad pasa a discrepancia mayor', (await page.locator('.sev-chip').innerText()).includes('Discrepancia mayor'));
+  await page.fill('#load-percent', '');
+  await page.keyboard.press('Enter');
+
+  console.log('\n5b. Emisividad a partir de una temperatura conocida');
+  await page.locator('.mtable tbody tr').first().click();
+  await page.getByRole('button', { name: /Ajustar la emisividad a una temperatura conocida/ }).click();
+  await page.fill('#known-temp', '35,70');
+  await page.getByRole('button', { name: 'Calcular' }).click();
+  await page.waitForSelector('#m-eps');
+  const solved = num(await page.locator('#m-eps').inputValue());
+  check('35,70 °C conocidos en P1 dan una emisividad de 0,60', near(solved, 0.6, 0.011), String(solved));
+  check('y P1 pasa a marcar 35,7 °C', (await rowText('P1')).includes('35,7'), await rowText('P1'));
+  await page.locator('label[for="m-own-eps"]').click();
+  await page.waitForFunction(() => document.querySelector('.stats')?.textContent.includes('31,89'), null, { timeout: 5000 }).catch(() => {});
+
   // ------------------------------------------------------------------ 6. Puntos calientes y deshacer
   console.log('\n6. Detección y deshacer');
   await page.getByRole('button', { name: /Detectar/ }).click();
@@ -205,12 +240,47 @@ async function main() {
   await page.screenshot({ path: join(OUT, '03-arcoiris-isoterma.png') });
   await page.locator('label[for="iso-on"]').click();
   await page.getByRole('radio', { name: 'Hierro', exact: true }).click();
-  const split = page.getByRole('button', { name: 'Mostrar la foto visible al lado' });
-  check('la térmica quedó emparejada con su foto visible', await split.isEnabled());
-  await split.click();
+  const photo = page.getByRole('button', { name: 'Cambiar la vista de la foto visible' });
+  check('la térmica quedó emparejada con su foto visible', await photo.isEnabled());
+  await photo.click();
   await page.waitForSelector('.compare-pane img');
   await page.screenshot({ path: join(OUT, '04-con-foto-visible.png') });
-  await split.click();
+  await photo.click();
+  await page.waitForSelector('#fusion-opacity');
+  check('el tercer modo es la fusión, con control de opacidad', (await page.locator('.compare-pane').count()) === 0);
+  await page.waitForTimeout(400);
+  // el centro de la imagen debe mezclar la foto (azul) con la termografía
+  const mixed = await page.evaluate(() => {
+    const c = document.querySelector('canvas.viewer-canvas');
+    const g = c.getContext('2d');
+    const d = g.getImageData(Math.floor(c.width / 2), Math.floor(c.height * 0.3), 1, 1).data;
+    return [d[0], d[1], d[2]];
+  });
+  await page.locator('#fusion-opacity').fill('1');
+  await page.waitForTimeout(300);
+  const opaque = await page.evaluate(() => {
+    const c = document.querySelector('canvas.viewer-canvas');
+    const g = c.getContext('2d');
+    const d = g.getImageData(Math.floor(c.width / 2), Math.floor(c.height * 0.3), 1, 1).data;
+    return [d[0], d[1], d[2]];
+  });
+  check('con opacidad parcial se ve la foto a través de la termografía', mixed.join() !== opaque.join(), `${mixed} / ${opaque}`);
+  await page.locator('#fusion-opacity').fill('0.6');
+  await page.locator('label[for="fusion-align"]').click();
+  const [fx, fy] = await toScreen(320, 256);
+  await page.mouse.move(fx, fy);
+  await page.mouse.down();
+  await page.mouse.move(fx + 40, fy + 25, { steps: 4 });
+  await page.mouse.up();
+  await page.waitForSelector('text=Volver a la alineación estimada');
+  check('arrastrar en modo alinear mueve la foto y guarda la alineación', true);
+  await page.screenshot({ path: join(OUT, '04b-fusion.png') });
+  await page.locator('label[for="fusion-align"]').click();
+  await page.locator('label[for="fusion-hot"]').click();
+  await page.waitForSelector('#fusion-from');
+  await page.screenshot({ path: join(OUT, '04c-fusion-solo-caliente.png') });
+  await page.locator('label[for="fusion-hot"]').click();
+  await photo.click();
   await page.getByRole('tab', { name: 'Medir' }).click();
 
   // ------------------------------------------------------------------ 9. Exportaciones
@@ -239,6 +309,13 @@ async function main() {
   check('CSV de mediciones con encabezado y filas', mcsv.includes('Medición;Tipo') && mcsv.includes('R1;Rectángulo') && mcsv.includes('Referencia'), mcsv.slice(0, 200));
   const bcsv = fs.readFileSync(await exportItem('Resumen del lote'), 'utf8').trimEnd().split('\r\n');
   check('resumen del lote: encabezado más 5 imágenes', bcsv.length === 6, String(bcsv.length));
+  const xlsx = unzipSync(new Uint8Array(fs.readFileSync(await exportItem('Libro Excel del lote'))));
+  const sheet1 = strFromU8(xlsx['xl/worksheets/sheet1.xml']);
+  const sheet2 = strFromU8(xlsx['xl/worksheets/sheet2.xml']);
+  check('libro Excel: hoja de resumen con las 5 imágenes y hoja de mediciones', (sheet1.match(/<row /g) || []).length === 6 && sheet2.includes('Rectángulo') && sheet1.includes('<v>50.64</v>'), `${(sheet1.match(/<row /g) || []).length} filas`);
+  await page.getByRole('button', { name: /Exportar/ }).click();
+  check('sin GPS en las imágenes, la exportación a Google Earth queda deshabilitada', await page.getByRole('menuitem', { name: /Google Earth/ }).isDisabled());
+  await page.keyboard.press('Escape');
   const projectPath = await exportItem('Guardar proyecto');
   const project = JSON.parse(fs.readFileSync(projectPath, 'utf8'));
   const saved = project.images['DJI_20240315104205_0001_T.JPG'];
@@ -277,22 +354,54 @@ async function main() {
   await page.getByRole('button', { name: /^Máxima/ }).click();
   const firstMax = num(await page.locator('.library-table tbody tr').first().locator('td.num').first().innerText());
   check('ordena por temperatura máxima, la mayor primero', near(firstMax, 53.9, 0.6), String(firstMax));
+  await page.getByRole('button', { name: /^Exceso/ }).click();
+  const topExcess = await page.locator('.library-table tbody tr').first().locator('th').innerText();
+  check('ordena por exceso sobre la temperatura típica', topExcess.includes('DJI_0003_R.JPG'), topExcess);
+  await page.getByRole('button', { name: /Detectar en todas/ }).click();
+  await page.waitForFunction(() => document.querySelector('.toast')?.textContent.includes('Zonas calientes marcadas en 4'), null, { timeout: 20000 }).catch(() => {});
+  check('«Detectar en todas» marca las 4 imágenes que no tenían mediciones', (await page.locator('.toast').innerText()).includes('en 4'), await page.locator('.toast').innerText());
   await page.screenshot({ path: join(OUT, '06-lote.png') });
   await page.getByRole('tab', { name: 'Análisis' }).click();
 
-  // ------------------------------------------------------------------ 12. Recuperar un proyecto
-  console.log('\n12. Proyecto guardado');
+  // ------------------------------------------------------------------ 12. Guardado automático y proyecto
+  console.log('\n12. Guardado automático y proyecto');
   const expectedRows = saved.measurements.length;
+  const openT = async () => {
+    await page.setInputFiles(fileInput, [thermalPaired, ...m3t]);
+    await page.waitForFunction(() => document.querySelectorAll('.film').length === 5, null, { timeout: 20000 });
+    await page.locator('.film[title="DJI_20240315104205_0001_T.JPG"]').click();
+    await page.waitForFunction(() => document.querySelector('.status-name')?.textContent === 'DJI_20240315104205_0001_T.JPG');
+    await page.waitForTimeout(300);
+  };
+  await page.waitForTimeout(900); // deja pasar el guardado automático
   await page.reload();
   await page.waitForSelector(viewer);
-  await page.setInputFiles(fileInput, [thermalPaired, ...m3t]);
-  await page.waitForFunction(() => document.querySelectorAll('.film').length === 5, null, { timeout: 20000 });
-  await page.locator('.film[title="DJI_20240315104205_0001_T.JPG"]').click();
-  await page.waitForFunction(() => document.querySelector('.status-name')?.textContent === 'DJI_20240315104205_0001_T.JPG');
-  check('al reabrir las imágenes no quedan mediciones', (await rows().count()) === 0);
+  await openT();
+  check('al reabrir las mismas imágenes, el análisis vuelve solo', (await rows().count()) === expectedRows && (await page.locator('.ref-chip').count()) === 1, String(await rows().count()));
+  await page.getByRole('button', { name: 'Ajustes' }).click();
+  await page.getByRole('button', { name: 'Borrar los análisis guardados' }).click();
+  await page.keyboard.press('Escape');
+  await page.reload();
+  await page.waitForSelector(viewer);
+  await openT();
+  check('tras borrar lo guardado, las imágenes abren sin mediciones', (await rows().count()) === 0);
   await page.setInputFiles(fileInput, [projectPath]);
   await page.waitForFunction((n) => document.querySelectorAll('.mtable tbody tr').length === n, expectedRows, { timeout: 8000 }).catch(() => {});
   check('abrir el proyecto recupera las mediciones y la referencia', (await rows().count()) === expectedRows && (await page.locator('.ref-chip').count()) === 1);
+
+  console.log('\n12b. Criterio propio');
+  await page.getByRole('button', { name: 'Ajustes' }).click();
+  await page.getByRole('button', { name: 'Crear un criterio propio' }).click();
+  await page.fill('#crit-name', 'Estándar interno');
+  await page.keyboard.press('Tab');
+  await page.selectOption('#set-crit-similar', 'custom');
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => document.querySelector('.criterion-name')?.textContent === 'Estándar interno', null, { timeout: 5000 }).catch(() => {});
+  check('el criterio propio se aplica a la clasificación', (await page.locator('.criterion-name').innerText()) === 'Estándar interno');
+  await page.getByRole('button', { name: 'Ajustes' }).click();
+  await page.getByRole('button', { name: 'Eliminar el criterio propio' }).click();
+  await page.keyboard.press('Escape');
+  check('al eliminarlo vuelve el criterio incluido', (await page.locator('.criterion-name').innerText()).includes('NETA'));
 
   // ------------------------------------------------------------------ 13. Archivos que no sirven
   console.log('\n13. Archivos sin datos térmicos o no soportados');
@@ -305,6 +414,26 @@ async function main() {
   await page.waitForFunction(() => document.querySelector('.toast')?.textContent.includes('H20T'), null, { timeout: 8000 }).catch(() => {});
   check('una cámara no soportada se nombra en el aviso', (await page.locator('.toast').innerText()).includes('H20T'), await page.locator('.toast').innerText());
   check('el ejemplo sigue abierto cuando ningún archivo sirvió', (await page.locator('.status').innerText()).includes('ejemplo'));
+
+  console.log('\n13b. Recorte bajo −20 °C');
+  const tiffMin = async () => {
+    const t = fs.readFileSync(await exportItem('Imagen radiométrica'));
+    const dir = t.readUInt32LE(4);
+    let off = 0;
+    for (let i = 0; i < t.readUInt16LE(dir); i++) if (t.readUInt16LE(dir + 2 + i * 12) === 273) off = t.readUInt32LE(dir + 2 + i * 12 + 8);
+    let min = Infinity;
+    for (let i = 0; i < 640 * 512; i++) min = Math.min(min, t.readFloatLE(off + i * 4));
+    return min;
+  };
+  check('sin recorte, el cielo del ejemplo marca bajo −30 °C', (await tiffMin()) < -30);
+  await page.getByRole('button', { name: 'Ajustes' }).click();
+  await page.locator('label[for="set-clamp"]').click();
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(300);
+  check('con el recorte activado, la mínima es exactamente −20 °C', (await tiffMin()) === -20);
+  await page.getByRole('button', { name: 'Ajustes' }).click();
+  await page.locator('label[for="set-clamp"]').click();
+  await page.keyboard.press('Escape');
 
   // ------------------------------------------------------------------ 14. Pantalla angosta
   console.log('\n14. Pantalla angosta');

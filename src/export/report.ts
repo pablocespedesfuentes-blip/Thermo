@@ -1,19 +1,8 @@
 import { jsPDF } from 'jspdf';
 import { buildPaletteLut, paletteById } from '../core/palettes';
-import { temperaturesFor } from '../core/rjpeg';
 import { formatDelta, formatNumber, formatTemp, type TempUnit } from '../core/units';
 import { ensureFrame, summarize } from '../ui/actions';
-import {
-  computeDeltas,
-  computeResults,
-  criterionFor,
-  emissivityCache,
-  rangeFor,
-  referenceValue,
-  worstSeverity,
-  type DeltaResult,
-  type MeasurementResult,
-} from '../ui/compute';
+import { analyzeImage, criterionFor, rangeFor, referenceValue, worstSeverity, type DeltaResult, type MeasurementResult } from '../ui/compute';
 import { SEVERITY_COLORS } from '../ui/overlay';
 import type { AppSettings, DisplaySettings, ImageDoc, ImageSummary, VisibleDoc } from '../ui/store';
 import { canvasBytes, renderAnnotated } from './annotate';
@@ -76,9 +65,7 @@ export async function collectReport(inputs: ReportInputs): Promise<ReportData> {
   for (let i = 0; i < docs.length; i++) {
     const doc = docs[i];
     const frame = await ensureFrame(doc);
-    const temps = temperaturesFor(frame, doc.params);
-    const results = computeResults(doc, temps, emissivityCache(frame, doc.params));
-    const deltas = computeDeltas(doc, results, settings);
+    const { temps, results, deltas } = analyzeImage(doc, frame, settings);
     const canvas = renderAnnotated({
       temps,
       width: doc.width,
@@ -176,8 +163,8 @@ function measurementRows(img: ReportImage, unit: TempUnit): MeasurementRow[] {
         r.stats && area ? formatTemp(r.stats.mean, unit) : '—',
         r.stats && area ? formatTemp(r.stats.min, unit) : '—',
         formatNumber(r.emissivity, 2),
-        isRef ? 'Referencia' : d ? formatDelta(d.delta, unit) : '—',
-        isRef ? '—' : d ? d.classification.label : '—',
+        isRef ? 'Referencia' : d ? formatDelta(d.delta, unit) + (d.corrected !== null ? ` (${formatDelta(d.corrected, unit)} a plena carga)` : '') : '—',
+        isRef ? '—' : d ? (d.classification.severity === 0 ? 'Normal' : `${d.classification.label}. ${d.classification.action}`) : '—',
       ],
     };
   });
@@ -192,13 +179,17 @@ function referenceText(img: ReportImage, settings: AppSettings): string | null {
       : ref.type === 'ambient'
         ? 'la temperatura ambiente ingresada'
         : 'un valor ingresado manualmente';
-  return `Diferencias calculadas respecto de ${what} (${formatTemp(img.referenceValue, settings.unit)}). Criterio: ${criterionFor(ref, settings).name}.`;
+  const load =
+    img.doc.loadPercent !== null
+      ? ` Inspección con el circuito al ${formatNumber(img.doc.loadPercent, 0)} % de su carga nominal: la evaluación usa la diferencia estimada a plena carga (exponente ${formatNumber(settings.loadExponent, 1)}).`
+      : '';
+  return `Diferencias calculadas respecto de ${what} (${formatTemp(img.referenceValue, settings.unit)}). Criterio: ${criterionFor(ref, settings).name}.${load}`;
 }
 
 function summaryRows(data: ReportData): MeasurementRow[] {
   return data.images.map((img, i) => {
     const worst = worstSeverity(img.deltas);
-    const label = [...img.deltas.values()].find((d) => d.classification.severity === worst.severity)?.classification.label;
+    const label = worst.label;
     return {
       severity: worst.severity,
       cells: [
@@ -213,7 +204,24 @@ function summaryRows(data: ReportData): MeasurementRow[] {
   });
 }
 
-const MEASUREMENT_HEADER = ['Medición', 'Tipo', 'Máx. / valor', 'Promedio', 'Mínimo', 'Emisividad', 'Diferencia', 'Evaluación'];
+const MEASUREMENT_HEADER = ['Medición', 'Tipo', 'Máx. / valor', 'Promedio', 'Mínimo', 'Emisividad', 'Diferencia', 'Evaluación y acción'];
+const MEASUREMENT_WIDTHS = [0.9, 1.1, 1.2, 1, 1, 1, 1.6, 2.6];
+
+/** Texto con la cantidad de imágenes por resultado: «2 con discrepancia mayor · 1 normal · 3 sin evaluar». */
+function findingsText(data: ReportData): string {
+  const counts = new Map<string, { n: number; severity: number }>();
+  for (const img of data.images) {
+    const worst = worstSeverity(img.deltas);
+    const key = img.deltas.size === 0 ? 'sin evaluar' : worst.severity === 0 ? 'normal' : worst.label.toLowerCase();
+    const entry = counts.get(key) ?? { n: 0, severity: img.deltas.size === 0 ? -1 : worst.severity };
+    entry.n++;
+    counts.set(key, entry);
+  }
+  return [...counts.entries()]
+    .sort((a, b) => b[1].severity - a[1].severity)
+    .map(([label, { n }]) => `${n} ${label}`)
+    .join(' · ');
+}
 const SUMMARY_HEADER = ['N.º', 'Imagen', 'Fecha', 'Máxima', 'Mayor diferencia', 'Evaluación'];
 
 // ---------------------------------------------------------------------------------------------
@@ -230,6 +238,7 @@ export function reportDocx(data: ReportData): Uint8Array {
   blocks.push({ type: 'paragraph', text: meta });
   if (data.images.length > 1) {
     blocks.push({ type: 'heading', level: 2, text: 'Resumen' });
+    blocks.push({ type: 'paragraph', text: `Resultado por imagen: ${findingsText(data)}.` });
     blocks.push({ type: 'table', header: SUMMARY_HEADER, rows: summaryRows(data).map((x) => x.cells), widths: [0.6, 3.4, 1.8, 1.2, 1.5, 1.9] });
   }
   for (const img of data.images) {
@@ -252,7 +261,7 @@ export function reportDocx(data: ReportData): Uint8Array {
     blocks.push({ type: 'table', rows, widths: [1.5, 2.4, 2.1, 1.2] });
     if (img.results.length) {
       blocks.push({ type: 'heading', level: 3, text: 'Mediciones' });
-      blocks.push({ type: 'table', header: MEASUREMENT_HEADER, rows: measurementRows(img, settings.unit).map((x) => x.cells), widths: [1, 1.2, 1.3, 1.1, 1.1, 1.1, 1.2, 1.9] });
+      blocks.push({ type: 'table', header: MEASUREMENT_HEADER, rows: measurementRows(img, settings.unit).map((x) => x.cells), widths: MEASUREMENT_WIDTHS });
       const ref = referenceText(img, settings);
       if (ref) blocks.push({ type: 'paragraph', text: ref, small: true });
     }
@@ -264,7 +273,7 @@ export function reportDocx(data: ReportData): Uint8Array {
       blocks.push({ type: 'paragraph', text: 'Nota: las temperaturas de esta imagen son aproximadas (la cámara usa una calibración que Thermo no incluye).', small: true });
     }
   }
-  return buildDocx(blocks, { title: r.title, author: r.inspector || r.company || 'Thermo' });
+  return buildDocx(blocks, { title: r.title, author: r.inspector || r.company || 'THERMO DJI V2' });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -411,7 +420,7 @@ class PdfWriter {
       pdf.setFont('helvetica', 'normal');
       pdf.setFontSize(7.5);
       pdf.setTextColor(130, 138, 148);
-      pdf.text(`Generado con Thermo el ${todayText(this.data.generatedAt)}`, PAGE.margin, PAGE.h - 9);
+      pdf.text(`Generado con THERMO DJI V2 el ${todayText(this.data.generatedAt)}`, PAGE.margin, PAGE.h - 9);
       pdf.text(`Página ${p} de ${pages}`, PAGE.w - PAGE.margin, PAGE.h - 9, { align: 'right' });
     }
     return new Uint8Array(pdf.output('arraybuffer'));
@@ -429,6 +438,7 @@ export function reportPdf(data: ReportData): Uint8Array {
   w.paragraph(meta);
   if (data.images.length > 1) {
     w.heading('Resumen', 12);
+    w.paragraph(`Resultado por imagen: ${findingsText(data)}.`);
     w.table(SUMMARY_HEADER, summaryRows(data), [0.6, 3.4, 1.8, 1.2, 1.5, 1.9]);
   }
   data.images.forEach((img, index) => {
@@ -451,7 +461,7 @@ export function reportPdf(data: ReportData): Uint8Array {
     w.y = Math.max(leftEnd, w.y);
     if (img.results.length) {
       w.heading('Mediciones', 10.5, 1);
-      w.table(MEASUREMENT_HEADER, measurementRows(img, settings.unit), [1, 1.2, 1.3, 1.1, 1.1, 1.1, 1.2, 1.9]);
+      w.table(MEASUREMENT_HEADER, measurementRows(img, settings.unit), MEASUREMENT_WIDTHS);
       const ref = referenceText(img, settings);
       if (ref) w.paragraph(ref, 7.5, [110, 120, 132]);
     }

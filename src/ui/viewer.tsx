@@ -1,12 +1,16 @@
 import { useEffect, useRef } from 'preact/hooks';
 import { effect, signal } from '@preact/signals';
+import { fusionPlacement, type Placement } from '../core/files';
 import { renderRgba } from '../core/render';
 import { dragHandle, hitTest, moveShape, shapeHandles, type Point, type Shape } from '../core/roi';
 import { formatTemp } from '../core/units';
-import { addMeasurement, beginDrag, updateMeasurement } from './actions';
+import { addMeasurement, beginDrag, setFusion, updateMeasurement } from './actions';
 import { drawOverlay, strokeShape, type OverlayItem, type OverlayOptions } from './overlay';
 import {
+  aligning,
+  compare,
   currentDoc,
+  currentVisible,
   deltas,
   display,
   hover,
@@ -17,6 +21,8 @@ import {
   settings,
   temps,
   tool,
+  type ImageDoc,
+  type VisibleDoc,
 } from './store';
 
 export const ACCENT = '#4EC5B1';
@@ -30,11 +36,20 @@ export function sendViewCommand(type: 'fit' | 'actual' | 'zoom-in' | 'zoom-out' 
 /** Zoom actual en porcentaje, para mostrarlo en la barra de estado. */
 export const zoomPercent = signal(100);
 
+/** Dónde va la foto visible sobre la termografía: la alineación guardada o la estimada por las focales. */
+export function placementFor(doc: ImageDoc, visible: VisibleDoc): Placement {
+  return (
+    doc.fusion ??
+    fusionPlacement({ width: doc.width, height: doc.height, focal35: doc.meta.focalLength35 }, { width: visible.width, height: visible.height, focal35: visible.focal35 })
+  );
+}
+
 type Drag =
   | { kind: 'pan'; startX: number; startY: number; ox: number; oy: number }
   | { kind: 'move'; id: string; lastX: number; lastY: number; started: boolean }
   | { kind: 'handle'; id: string; index: number; started: boolean }
-  | { kind: 'create'; type: 'line' | 'rect' | 'ellipse'; x0: number; y0: number };
+  | { kind: 'create'; type: 'line' | 'rect' | 'ellipse'; x0: number; y0: number }
+  | { kind: 'align'; lastX: number; lastY: number };
 
 export function Viewer() {
   const hostRef = useRef<HTMLDivElement>(null);
@@ -50,6 +65,8 @@ export function Viewer() {
     const source = document.createElement('canvas');
     const sctx = source.getContext('2d')!;
     let sourceData: ImageData | null = null;
+    let photo: HTMLImageElement | null = null;
+    let photoUrl = '';
 
     // transformación imagen → pantalla (en píxeles CSS)
     let scale = 1;
@@ -71,6 +88,7 @@ export function Viewer() {
 
     const toImage = (cx: number, cy: number): [number, number] => [(cx - ox) / scale, (cy - oy) / scale];
     const inside = (x: number, y: number) => x >= 0 && y >= 0 && x < imgW && y < imgH;
+    const fusionActive = () => compare.peek() === 'fusion' && photo !== null && currentVisible.peek() !== null;
 
     const fit = () => {
       if (!imgW) return;
@@ -98,20 +116,37 @@ export function Viewer() {
     const paint = () => {
       raf = 0;
       zoomPercent.value = Math.round(scale * 100);
+      const doc = currentDoc.peek();
+      const d = display.peek();
       // --- imagen ---
       bctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       bctx.clearRect(0, 0, cssW, cssH);
       if (sourceData) {
-        bctx.imageSmoothingEnabled = display.peek().smooth;
+        const visible = currentVisible.peek();
+        const fusion = fusionActive() && doc && visible;
+        if (fusion) {
+          const p = placementFor(doc, visible);
+          bctx.imageSmoothingEnabled = true;
+          bctx.imageSmoothingQuality = 'high';
+          bctx.drawImage(photo!, ox + p.dx * scale, oy + p.dy * scale, visible.width * p.scale * scale, visible.height * p.scale * scale);
+          bctx.globalAlpha = d.fusionHotOnly ? 1 : d.fusionOpacity;
+        }
+        bctx.imageSmoothingEnabled = d.smooth;
         bctx.imageSmoothingQuality = 'high';
         bctx.drawImage(source, ox, oy, imgW * scale, imgH * scale);
+        bctx.globalAlpha = 1;
+        if (fusion && aligning.peek()) {
+          bctx.strokeStyle = ACCENT;
+          bctx.lineWidth = 1;
+          bctx.setLineDash([6, 4]);
+          bctx.strokeRect(ox + 0.5, oy + 0.5, imgW * scale - 1, imgH * scale - 1);
+          bctx.setLineDash([]);
+        }
       }
       // --- mediciones ---
       octx.setTransform(dpr, 0, 0, dpr, 0, 0);
       octx.clearRect(0, 0, cssW, cssH);
       if (!sourceData) return;
-      const doc = currentDoc.peek();
-      const d = display.peek();
       const deltaMap = deltas.peek();
       const items: OverlayItem[] = results.peek().map((r) => ({
         m: r.m,
@@ -146,13 +181,14 @@ export function Viewer() {
       }
     };
 
-    // Redibuja la imagen base cuando cambian temperaturas, escala o paleta.
+    // Redibuja la imagen base cuando cambian temperaturas, escala, paleta o el modo de fusión.
     const stopImage = effect(() => {
       const t = temps.value;
       const doc = currentDoc.value;
       const r = range.value;
       const lut = paletteLut.value;
       const d = display.value;
+      const hotOnly = compare.value === 'fusion' && d.fusionHotOnly && currentVisible.value !== null;
       if (!t || !doc) {
         sourceData = null;
         imgW = 0;
@@ -170,17 +206,49 @@ export function Viewer() {
         fit();
       }
       renderRgba(t, { min: r.min, max: r.max, lut, isotherm: d.isothermOn ? d.isotherm : null }, sourceData.data);
+      if (hotOnly) {
+        // deja transparente lo que está bajo el umbral: ahí se ve la foto
+        const from = r.min + d.fusionHotFrom * (r.max - r.min);
+        const px = sourceData.data;
+        for (let i = 0; i < t.length; i++) if (!(t[i] >= from)) px[i * 4 + 3] = 0;
+      }
       sctx.putImageData(sourceData, 0, 0);
       schedule();
     });
 
-    // Redibuja las mediciones cuando cambian ellas, la selección o la unidad.
+    // Carga la foto visible cuando se entra a la vista de fusión.
+    const stopPhoto = effect(() => {
+      const visible = currentVisible.value;
+      const mode = compare.value;
+      if (mode !== 'fusion' || !visible) {
+        schedule();
+        return;
+      }
+      if (photoUrl === visible.url && photo) {
+        schedule();
+        return;
+      }
+      photoUrl = visible.url;
+      photo = null;
+      const img = new Image();
+      img.onload = () => {
+        if (photoUrl === visible.url) {
+          photo = img;
+          schedule();
+        }
+      };
+      img.src = visible.url;
+    });
+
+    // Redibuja las mediciones cuando cambian ellas, la selección, la unidad o la alineación.
     const stopOverlay = effect(() => {
       results.value;
       deltas.value;
       selectedId.value;
       settings.value;
       display.value;
+      aligning.value;
+      currentDoc.value?.fusion;
       schedule();
     });
 
@@ -255,6 +323,13 @@ export function Viewer() {
       schedule();
     };
 
+    /** En modo de alineación: mueve o escala la foto visible respecto de la termografía. */
+    const alignBy = (change: (p: Placement) => Placement) => {
+      const doc = currentDoc.peek();
+      const visible = currentVisible.peek();
+      if (doc && visible) setFusion(doc.id, change(placementFor(doc, visible)));
+    };
+
     const onPointerDown = (e: PointerEvent) => {
       if (!imgW) return;
       overlay.setPointerCapture(e.pointerId);
@@ -274,6 +349,10 @@ export function Viewer() {
         return;
       }
       if (e.button !== 0) return;
+      if (aligning.peek() && fusionActive()) {
+        drag = { kind: 'align', lastX: ix, lastY: iy };
+        return;
+      }
       if (current === 'select') {
         const list = results.peek();
         const sel = list.find((r) => r.m.id === selectedId.peek());
@@ -337,6 +416,12 @@ export function Viewer() {
         oy = drag.oy + (cy - drag.startY);
         fitted = false;
         schedule();
+      } else if (drag.kind === 'align') {
+        const dx = ix - drag.lastX;
+        const dy = iy - drag.lastY;
+        drag.lastX = ix;
+        drag.lastY = iy;
+        alignBy((p) => ({ ...p, dx: p.dx + dx, dy: p.dy + dy }));
       } else if (drag.kind === 'move') {
         const m = results.peek().find((r) => r.m.id === (drag as { id: string }).id)?.m;
         if (!m) return;
@@ -394,7 +479,18 @@ export function Viewer() {
       if (!imgW) return;
       e.preventDefault();
       const [cx, cy] = local(e);
-      zoomAt(cx, cy, Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0015)));
+      const factor = Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0015));
+      if (aligning.peek() && fusionActive()) {
+        // escala la foto en torno al cursor, sin mover la termografía
+        const [ix, iy] = toImage(cx, cy);
+        alignBy((p) => {
+          const next = Math.min(20, Math.max(0.01, p.scale * factor));
+          const k = next / p.scale;
+          return { scale: next, dx: ix - (ix - p.dx) * k, dy: iy - (iy - p.dy) * k };
+        });
+        return;
+      }
+      zoomAt(cx, cy, factor);
       schedule();
     };
 
@@ -404,7 +500,7 @@ export function Viewer() {
         // el doble clic agregó dos veces el último vértice: se quita el repetido
         if (polygon.length > 3) polygon = polygon.slice(0, -1);
         finishPolygon();
-      } else if (tool.peek() === 'select') {
+      } else if (tool.peek() === 'select' && !aligning.peek()) {
         fit();
         schedule();
       }
@@ -432,6 +528,7 @@ export function Viewer() {
 
     return () => {
       stopImage();
+      stopPhoto();
       stopOverlay();
       stopTool();
       stopCommand();
@@ -450,8 +547,9 @@ export function Viewer() {
   }, []);
 
   const t = tool.value;
+  const isAligning = aligning.value && compare.value === 'fusion';
   return (
-    <div class={`viewer tool-${t}`} ref={hostRef}>
+    <div class={`viewer tool-${t}${isAligning ? ' is-aligning' : ''}`} ref={hostRef}>
       <canvas ref={baseRef} class="viewer-canvas" aria-hidden="true" />
       <canvas
         ref={overlayRef}
@@ -461,6 +559,7 @@ export function Viewer() {
         data-testid="viewer"
       />
       <HoverTag />
+      {isAligning && <div class="align-hint">Arrastra para mover la foto · rueda para cambiar su tamaño</div>}
     </div>
   );
 }

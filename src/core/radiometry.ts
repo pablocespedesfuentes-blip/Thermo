@@ -164,14 +164,13 @@ export function objectKelvin(
 }
 
 /**
- * Tabla de conversión: para cada código crudo de 14 bits (palabra de 16 bits >> 2), la temperatura en °C
- * con los parámetros indicados. Convertir una imagen completa es después una consulta por píxel.
+ * Devuelve la función que convierte un código crudo de 14 bits (palabra de 16 bits >> 2) en temperatura (°C)
+ * con los parámetros indicados.
  *
  * Los píxeles sin radiación atribuible al objeto valen −273,15 °C (igual que el SDK); si la tabla de
  * calibración da transmisión cero el resultado es NaN.
  */
-export function buildTemperatureLut(model: RadiometricModel, params: MeasureParams): Float32Array {
-  const lut = new Float32Array(CODE_COUNT);
+export function makeConverter(model: RadiometricModel, params: MeasureParams): (code: number) => number {
   const ems = f32(params.emissivity);
   const dist = f32(params.distance);
   const hum = f32(f32(params.humidity) / 100);
@@ -197,18 +196,54 @@ export function buildTemperatureLut(model: RadiometricModel, params: MeasurePara
     return f32(kelvin - KELVIN);
   };
 
-  for (let code = 0; code < CODE_COUNT; code++) {
+  return (code) => {
     const apparent = f32(code * 0.0625 - KELVIN);
     // Primera pasada con la transmisión a temperatura aparente; segunda, con la temperatura estimada.
     const first = correct(apparent, readTau(apparent));
-    if (Number.isNaN(first)) {
-      lut[code] = NaN;
-      continue;
-    }
-    const tau = humidityTau(humidityVersion, first, readTau(first), dist, hum, air);
-    lut[code] = correct(apparent, tau);
-  }
+    if (Number.isNaN(first)) return NaN;
+    return correct(apparent, humidityTau(humidityVersion, first, readTau(first), dist, hum, air));
+  };
+}
+
+/**
+ * Tabla de conversión: la temperatura en °C de cada uno de los 16 384 códigos crudos.
+ * Convertir una imagen completa es después una consulta por píxel.
+ */
+export function buildTemperatureLut(model: RadiometricModel, params: MeasureParams): Float32Array {
+  const lut = new Float32Array(CODE_COUNT);
+  const convert = makeConverter(model, params);
+  for (let code = 0; code < CODE_COUNT; code++) lut[code] = convert(code);
   return lut;
+}
+
+/**
+ * Emisividad con la que un píxel marcaría una temperatura conocida (por ejemplo, medida con un
+ * termómetro de contacto o sobre un trozo de cinta de emisividad conocida).
+ * @returns la emisividad entre 0,10 y 1,00, o null si ninguna da esa temperatura
+ */
+export function solveEmissivity(model: RadiometricModel, params: MeasureParams, code: number, targetCelsius: number): number | null {
+  const at = (emissivity: number) => makeConverter(model, { ...params, emissivity })(code);
+  let lo = EMISSIVITY_MIN;
+  let hi = EMISSIVITY_MAX;
+  const tLo = at(lo);
+  const tHi = at(hi);
+  if (Number.isNaN(tLo) || Number.isNaN(tHi)) return null;
+  if (targetCelsius < Math.min(tLo, tHi) || targetCelsius > Math.max(tLo, tHi)) return null;
+  // La temperatura es monótona en la emisividad; el sentido depende de si el objeto es más caliente que su entorno.
+  const increasing = tHi > tLo;
+  for (let k = 0; k < 40; k++) {
+    const mid = (lo + hi) / 2;
+    const below = at(mid) < targetCelsius;
+    if (below === increasing) lo = mid;
+    else hi = mid;
+  }
+  return (lo + hi) / 2;
+}
+
+/** Sube al piso indicado las temperaturas que queden por debajo (modifica el arreglo y lo devuelve). */
+export function applyFloor(temps: Float32Array, floorCelsius: number): Float32Array {
+  for (let i = 0; i < temps.length; i++) if (temps[i] < floorCelsius) temps[i] = floorCelsius;
+  return temps;
 }
 
 /** Aplica la tabla de conversión a todos los píxeles crudos (palabras de 16 bits). */

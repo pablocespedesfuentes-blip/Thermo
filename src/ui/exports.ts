@@ -1,18 +1,22 @@
-import { temperaturesFor } from '../core/rjpeg';
-import { formatNumber, toUnit, UNIT_SYMBOL } from '../core/units';
+import { deltaToUnit, formatDelta, formatNumber, formatTemp, toUnit, UNIT_SYMBOL } from '../core/units';
 import { canvasBytes, renderAnnotated } from '../export/annotate';
 import { matrixCsv, tableCsv, type CsvCell } from '../export/csv';
+import { buildKml, type Placemark } from '../export/kml';
 import { parseProject, serializeProject, type ProjectFile } from '../export/project';
 import { collectReport, reportDocx, reportPdf } from '../export/report';
 import { baseName, saveFile, type SaveOutcome } from '../export/save';
 import { encodeFloatTiff } from '../export/tiff';
-import { ensureFrame, queueAnalyses } from './actions';
-import { computeDeltas, computeResults, emissivityCache, rangeFor, worstSeverity } from './compute';
+import { buildXlsx } from '../export/xlsx';
+import { ensureFrame, queueAnalyses, toSaved } from './actions';
+import { analyzeImage, worstSeverity } from './compute';
 import {
+  compare,
   currentDoc,
+  currentVisible,
   deltas,
   display,
   images,
+  loading,
   notify,
   paletteLut,
   range,
@@ -22,10 +26,11 @@ import {
   visibles,
   type ImageDoc,
 } from './store';
+import { placementFor } from './viewer';
 
 function report(outcome: SaveOutcome, what: string): void {
   if (outcome === 'saved') notify(`${what} guardado.`);
-  else if (outcome === 'unavailable') notify('Esta vista no permite guardar archivos. Abre Thermo desde su archivo .html para exportar.', 'error');
+  else if (outcome === 'unavailable') notify('Esta vista no permite guardar archivos. Abre la aplicación desde su archivo .html para exportar.', 'error');
 }
 
 function timestamp(): string {
@@ -34,12 +39,23 @@ function timestamp(): string {
   return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}`;
 }
 
-/** Imagen en falso color con las mediciones y la barra de escala. */
+function loadImage(url: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('No se pudo leer la foto visible.'));
+    img.src = url;
+  });
+}
+
+/** Imagen en falso color con las mediciones y la barra de escala (y la foto de fondo, en vista de fusión). */
 export async function exportAnnotatedPng(): Promise<void> {
   const doc = currentDoc.peek();
   const t = temps.peek();
   if (!doc || !t) return;
   const deltaMap = deltas.peek();
+  const visible = currentVisible.peek();
+  const fusion = compare.peek() === 'fusion' && visible ? { image: await loadImage(visible.url), placement: placementFor(doc, visible), width: visible.width, height: visible.height } : undefined;
   const canvas = renderAnnotated({
     temps: t,
     width: doc.width,
@@ -59,6 +75,7 @@ export async function exportAnnotatedPng(): Promise<void> {
     scale: doc.width >= 1000 ? 1.5 : 3,
     withScale: true,
     footer: `${doc.name} · ε ${formatNumber(doc.params.emissivity, 2)} · ${formatNumber(doc.params.distance, 1)} m`,
+    fusion,
   });
   report(await saveFile(`${baseName(doc.name)}_thermo.png`, await canvasBytes(canvas, 'image/png'), 'image/png'), 'Imagen');
 }
@@ -78,22 +95,22 @@ export async function exportTiff(): Promise<void> {
   const doc = currentDoc.peek();
   const t = temps.peek();
   if (!doc || !t) return;
-  const description = `Thermo. Temperatura en grados Celsius. Emisividad ${doc.params.emissivity}, distancia ${doc.params.distance} m. Origen: ${doc.name}`;
+  const description = `Temperatura en grados Celsius. Emisividad ${doc.params.emissivity}, distancia ${doc.params.distance} m. Origen: ${doc.name}`;
   report(await saveFile(`${baseName(doc.name)}_temperatura.tiff`, encodeFloatTiff(t, doc.width, doc.height, description), 'image/tiff'), 'Archivo TIFF');
 }
 
 const SHAPE_NAME = { spot: 'Punto', line: 'Línea', rect: 'Rectángulo', ellipse: 'Elipse', polygon: 'Polígono' } as const;
 
-async function measurementRowsFor(docs: ImageDoc[]): Promise<CsvCell[][]> {
+const round = (v: number | null | undefined, decimals = 2): number | null => (v === null || v === undefined || !Number.isFinite(v) ? null : Number(v.toFixed(decimals)));
+
+/** Una fila por medición, con valores numéricos en la unidad elegida. */
+async function measurementRows(docs: ImageDoc[]): Promise<CsvCell[][]> {
   const s = settings.peek();
-  const round = (v: number | undefined, d = 2) => (v === undefined || !Number.isFinite(v) ? null : Number(toUnit(v, s.unit).toFixed(d)));
+  const temp = (v: number | undefined) => (v === undefined ? null : round(toUnit(v, s.unit)));
   const rows: CsvCell[][] = [];
   for (const doc of docs) {
     if (doc.measurements.length === 0) continue;
-    const frame = await ensureFrame(doc);
-    const t = temperaturesFor(frame, doc.params);
-    const list = computeResults(doc, t, emissivityCache(frame, doc.params));
-    const deltaMap = computeDeltas(doc, list, s);
+    const { results: list, deltas: deltaMap } = analyzeImage(doc, await ensureFrame(doc), s);
     for (const r of list) {
       const d = deltaMap.get(r.m.id);
       const isRef = doc.reference.type === 'measurement' && doc.reference.id === r.m.id;
@@ -102,14 +119,16 @@ async function measurementRowsFor(docs: ImageDoc[]): Promise<CsvCell[][]> {
         doc.meta.dateTime ?? '',
         r.m.label,
         SHAPE_NAME[r.m.shape.type],
-        round(r.stats?.max),
-        round(r.stats?.mean),
-        round(r.stats?.min),
-        r.stats ? Number(r.stats.std.toFixed(2)) : null,
+        temp(r.stats?.max),
+        temp(r.stats?.mean),
+        temp(r.stats?.min),
+        r.stats ? round(r.stats.std * (s.unit === 'F' ? 1.8 : 1)) : null,
         r.stats?.count ?? null,
-        Number(r.emissivity.toFixed(2)),
-        d ? Number((s.unit === 'F' ? d.delta * 1.8 : d.delta).toFixed(2)) : null,
+        round(r.emissivity),
+        d ? round(deltaToUnit(d.delta, s.unit)) : null,
+        d && d.corrected !== null ? round(deltaToUnit(d.corrected, s.unit)) : null,
         isRef ? 'Referencia' : (d?.classification.label ?? ''),
+        isRef ? '' : (d?.classification.action ?? ''),
         r.m.note ?? '',
       ]);
     }
@@ -117,7 +136,7 @@ async function measurementRowsFor(docs: ImageDoc[]): Promise<CsvCell[][]> {
   return rows;
 }
 
-const MEASUREMENT_HEADER = (unit: string) => [
+const measurementHeader = (unit: string) => [
   'Imagen',
   'Fecha',
   'Medición',
@@ -129,86 +148,133 @@ const MEASUREMENT_HEADER = (unit: string) => [
   'Píxeles',
   'Emisividad',
   `Diferencia (${unit})`,
+  `Diferencia a plena carga (${unit})`,
   'Evaluación',
+  'Acción',
   'Nota',
+];
+
+/** Una fila por imagen: temperaturas, parámetros y evaluación. */
+async function summaryRows(docs: ImageDoc[]): Promise<CsvCell[][]> {
+  const s = settings.peek();
+  const temp = (v: number | undefined) => (v === undefined ? null : round(toUnit(v, s.unit)));
+  const rows: CsvCell[][] = [];
+  for (const doc of docs) {
+    let worst = { severity: 0, delta: NaN, label: '' };
+    let evaluated = false;
+    if (doc.measurements.length && doc.reference.type !== 'none') {
+      const { deltas: deltaMap } = analyzeImage(doc, await ensureFrame(doc), s);
+      evaluated = deltaMap.size > 0;
+      worst = worstSeverity(deltaMap);
+    }
+    rows.push([
+      doc.name,
+      doc.meta.dateTime ?? '',
+      doc.meta.model ?? '',
+      temp(doc.summary?.max),
+      temp(doc.summary?.objectMedian),
+      doc.summary ? round(deltaToUnit(doc.summary.excess, s.unit)) : null,
+      round(doc.params.emissivity),
+      round(doc.params.distance, 1),
+      round(doc.params.humidity, 0),
+      temp(doc.params.reflected),
+      doc.loadPercent,
+      doc.measurements.length,
+      Number.isFinite(worst.delta) ? round(deltaToUnit(worst.delta, s.unit)) : null,
+      evaluated ? (worst.severity === 0 ? 'Normal' : worst.label) : '',
+      doc.meta.gps?.latitude ?? null,
+      doc.meta.gps?.longitude ?? null,
+      doc.notes,
+    ]);
+  }
+  return rows;
+}
+
+const summaryHeader = (unit: string) => [
+  'Imagen',
+  'Fecha',
+  'Cámara',
+  `Máxima (${unit})`,
+  `Típica del objeto (${unit})`,
+  `Exceso sobre la típica (${unit})`,
+  'Emisividad',
+  'Distancia (m)',
+  'Humedad (%)',
+  `Temp. reflejada (${unit})`,
+  'Carga (%)',
+  'Mediciones',
+  `Mayor diferencia (${unit})`,
+  'Evaluación',
+  'Latitud',
+  'Longitud',
+  'Observaciones',
 ];
 
 /** Tabla de mediciones de la imagen actual o de todas. */
 export async function exportMeasurementsCsv(scope: 'current' | 'all'): Promise<void> {
   const docs = scope === 'current' ? (currentDoc.peek() ? [currentDoc.peek()!] : []) : images.peek();
-  const rows = await measurementRowsFor(docs);
+  const rows = await measurementRows(docs);
   if (rows.length === 0) {
     notify('No hay mediciones que exportar.', 'error');
     return;
   }
   const unit = UNIT_SYMBOL[settings.peek().unit];
   const name = scope === 'current' ? `${baseName(docs[0].name)}_mediciones.csv` : `thermo_mediciones_${timestamp()}.csv`;
-  report(await saveFile(name, tableCsv(MEASUREMENT_HEADER(unit), rows, 'es'), 'text/csv'), 'Archivo CSV');
+  report(await saveFile(name, tableCsv(measurementHeader(unit), rows, 'es'), 'text/csv'), 'Archivo CSV');
 }
 
-/** Una fila por imagen: temperaturas, parámetros y evaluación. */
+/** Resumen del lote en CSV: una fila por imagen. */
 export async function exportBatchCsv(ids?: string[]): Promise<void> {
-  const s = settings.peek();
   const docs = images.peek().filter((d) => !ids || ids.includes(d.id));
   if (docs.length === 0) return;
-  const unit = UNIT_SYMBOL[s.unit];
-  const round = (v: number | undefined) => (v === undefined || !Number.isFinite(v) ? null : Number(toUnit(v, s.unit).toFixed(2)));
-  const rows: CsvCell[][] = [];
-  for (const doc of docs) {
-    let worst = { severity: 0, delta: NaN };
-    let label = '';
-    if (doc.measurements.length && doc.reference.type !== 'none') {
-      const frame = await ensureFrame(doc);
-      const t = temperaturesFor(frame, doc.params);
-      const deltaMap = computeDeltas(doc, computeResults(doc, t, emissivityCache(frame, doc.params)), s);
-      worst = worstSeverity(deltaMap);
-      label = worst.severity === 0 ? 'Normal' : ([...deltaMap.values()].find((d) => d.classification.severity === worst.severity)?.classification.label ?? '');
-    }
-    rows.push([
-      doc.name,
-      doc.meta.dateTime ?? '',
-      doc.meta.model ?? '',
-      round(doc.summary?.max),
-      round(doc.summary?.objectMedian),
-      round(doc.summary?.mean),
-      Number(doc.params.emissivity.toFixed(2)),
-      Number(doc.params.distance.toFixed(1)),
-      Number(doc.params.humidity.toFixed(0)),
-      round(doc.params.reflected),
-      doc.measurements.length,
-      Number.isFinite(worst.delta) ? Number((s.unit === 'F' ? worst.delta * 1.8 : worst.delta).toFixed(2)) : null,
-      label,
-      doc.meta.gps?.latitude ?? null,
-      doc.meta.gps?.longitude ?? null,
-      doc.notes,
+  const unit = UNIT_SYMBOL[settings.peek().unit];
+  report(await saveFile(`thermo_resumen_${timestamp()}.csv`, tableCsv(summaryHeader(unit), await summaryRows(docs), 'es'), 'text/csv'), 'Resumen');
+}
+
+/** Libro Excel con dos hojas: resumen por imagen y todas las mediciones. */
+export async function exportWorkbook(ids?: string[]): Promise<void> {
+  const docs = images.peek().filter((d) => !ids || ids.includes(d.id));
+  if (docs.length === 0) return;
+  const unit = UNIT_SYMBOL[settings.peek().unit];
+  loading.value = { done: 0, total: 1, label: 'Preparando el libro Excel' };
+  try {
+    const book = buildXlsx([
+      { name: 'Resumen', rows: [summaryHeader(unit), ...(await summaryRows(docs))], widths: [36, 18, 12, 12, 16, 18, 11, 12, 12, 16, 10, 11, 18, 22, 12, 12, 40] },
+      { name: 'Mediciones', rows: [measurementHeader(unit), ...(await measurementRows(docs))], widths: [36, 18, 10, 12, 12, 12, 12, 13, 9, 11, 14, 22, 22, 34, 30] },
     ]);
+    report(await saveFile(`thermo_lote_${timestamp()}.xlsx`, book, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'), 'Libro Excel');
+  } finally {
+    loading.value = null;
   }
-  const header = [
-    'Imagen',
-    'Fecha',
-    'Cámara',
-    `Máxima (${unit})`,
-    `Típica del objeto (${unit})`,
-    `Promedio (${unit})`,
-    'Emisividad',
-    'Distancia (m)',
-    'Humedad (%)',
-    `Temp. reflejada (${unit})`,
-    'Mediciones',
-    `Mayor diferencia (${unit})`,
-    'Evaluación',
-    'Latitud',
-    'Longitud',
-    'Observaciones',
-  ];
-  report(await saveFile(`thermo_resumen_${timestamp()}.csv`, tableCsv(header, rows, 'es'), 'text/csv'), 'Resumen');
+}
+
+/** Posiciones de las imágenes para Google Earth, con su máxima y su evaluación. */
+export async function exportKml(): Promise<void> {
+  const s = settings.peek();
+  const marks: Placemark[] = [];
+  for (const doc of images.peek()) {
+    const gps = doc.meta.gps;
+    if (!gps) continue;
+    const parts = [`Máxima ${formatTemp(doc.summary?.max ?? NaN, s.unit)}`];
+    if (doc.measurements.length && doc.reference.type !== 'none') {
+      const worst = worstSeverity(analyzeImage(doc, await ensureFrame(doc), s).deltas);
+      if (Number.isFinite(worst.delta)) parts.push(`mayor diferencia ${formatDelta(worst.delta, s.unit)}`, worst.severity === 0 ? 'Normal' : worst.label);
+    }
+    if (doc.notes.trim()) parts.push(doc.notes.trim());
+    marks.push({ name: doc.name, latitude: gps.latitude, longitude: gps.longitude, altitude: doc.meta.absoluteAltitude ?? gps.altitude, description: parts.join(' · ') });
+  }
+  if (marks.length === 0) {
+    notify('Ninguna imagen trae posición GPS.', 'error');
+    return;
+  }
+  report(await saveFile(`thermo_posiciones_${timestamp()}.kml`, buildKml(s.report.site || 'Inspección termográfica', marks), 'application/vnd.google-earth.kml+xml'), 'Archivo KML');
 }
 
 /** Guarda el análisis de todas las imágenes (sin las imágenes) para retomarlo después. */
 export async function saveProject(): Promise<void> {
   const project: ProjectFile = { app: 'thermo', version: 1, savedAt: new Date().toISOString(), images: {} };
   for (const doc of images.peek()) {
-    project.images[doc.name] = { params: doc.params, measurements: doc.measurements, reference: doc.reference, notes: doc.notes };
+    if (!doc.demo) project.images[doc.name] = toSaved(doc);
   }
   report(await saveFile(`thermo_proyecto_${timestamp()}.json`, serializeProject(project), 'application/json'), 'Proyecto');
 }
@@ -243,5 +309,3 @@ export async function exportReport(
   if (format === 'pdf') report(await saveFile(`${stem}.pdf`, reportPdf(data), 'application/pdf'), 'Informe PDF');
   else report(await saveFile(`${stem}.docx`, reportDocx(data), 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'), 'Informe Word');
 }
-
-export { rangeFor };

@@ -1,8 +1,8 @@
 {
-  "name": "thermo",
-  "version": "0.1.0",
+  "name": "thermo-dji-v2",
+  "version": "2.0.0",
   "private": true,
-  "description": "Thermo: analizador termográfico para imágenes R-JPEG de drones DJI. Corre en el navegador, sin instalación.",
+  "description": "THERMO DJI V2: analizador termográfico para imágenes R-JPEG de drones DJI. Corre en el navegador, sin instalación.",
   "type": "module",
   "scripts": {
     "dev": "vite",

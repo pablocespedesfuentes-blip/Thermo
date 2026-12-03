@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { formatTemp } from '../core/units';
 import { isHosted, prepareSaving } from '../export/save';
-import { addFiles, go, loadDemo, openImage, redo, removeMeasurement, startFrameLoader, undo } from './actions';
+import { addFiles, go, loadDemo, openImage, redo, removeMeasurement, startAutosave, startFrameLoader, undo } from './actions';
 import { Dialogs } from './dialogs';
-import { exportAnnotatedPng, exportBatchCsv, exportMatrixCsv, exportMeasurementsCsv, exportTiff, openProjectText, saveProject } from './exports';
+import { exportAnnotatedPng, exportBatchCsv, exportKml, exportMatrixCsv, exportMeasurementsCsv, exportTiff, exportWorkbook, openProjectText, saveProject } from './exports';
 import {
   IconActual,
   IconChevron,
@@ -33,6 +33,7 @@ import { Library } from './library';
 import { SidePanel } from './panels';
 import { ScaleBar } from './scalebar';
 import {
+  aligning,
   compare,
   currentDoc,
   currentId,
@@ -115,7 +116,8 @@ function ExportMenu() {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const projectInput = useRef<HTMLInputElement>(null);
-  useEffect(() => {
+  // Se registra al mismo tiempo que aparece el menú: Escape lo cierra aunque se pulse de inmediato.
+  useLayoutEffect(() => {
     if (!open) return;
     const close = (e: Event) => {
       if (!ref.current?.contains(e.target as Node)) setOpen(false);
@@ -158,8 +160,10 @@ function ExportMenu() {
           {item('Imagen radiométrica', isHosted() ? 'TIFF de 32 bits, dentro de un ZIP' : 'TIFF de 32 bits para QGIS, ImageJ, Python', () => void exportTiff())}
           {item('Mediciones de esta imagen', 'CSV', () => void exportMeasurementsCsv('current'))}
           <p class="menu-title">Todas las imágenes</p>
+          {item('Libro Excel del lote', 'Resumen y mediciones en un .xlsx', () => void exportWorkbook(), many)}
           {item('Mediciones de todas', 'CSV', () => void exportMeasurementsCsv('all'), many)}
           {item('Resumen del lote', 'CSV: una fila por imagen', () => void exportBatchCsv(), many)}
+          {item('Posiciones para Google Earth', isHosted() ? 'KML dentro de un ZIP' : 'KML con la máxima de cada imagen', () => void exportKml(), images.value.some((d) => d.meta.gps))}
           <p class="menu-title">Proyecto</p>
           {item('Guardar proyecto', 'Parámetros, mediciones y notas (sin las imágenes)', () => void saveProject(), many)}
           {item('Abrir proyecto…', 'Recupera un análisis guardado', () => openPicker(projectInput.current), true)}
@@ -183,9 +187,10 @@ function TopBar({ onOpenFiles, onOpenFolder }: { onOpenFiles: () => void; onOpen
   const unit = settings.value.unit;
   return (
     <header class="topbar">
-      <div class="brand" aria-label="Thermo">
+      <div class="brand" aria-label="THERMO DJI V2">
         <span class="brand-mark" aria-hidden="true" />
-        <span class="brand-name">Thermo</span>
+        <span class="brand-name">Thermo DJI</span>
+        <span class="brand-tag">V2</span>
       </div>
       <div class="topbar-group">
         <button class="btn btn-primary" type="button" onClick={onOpenFiles}>
@@ -218,7 +223,7 @@ function TopBar({ onOpenFiles, onOpenFolder }: { onOpenFiles: () => void; onOpen
       <button class="icon-btn" type="button" title="Ajustes" aria-label="Ajustes" onClick={() => (dialog.value = 'settings')}>
         <IconSettings />
       </button>
-      <button class="icon-btn" type="button" title="Acerca de Thermo, exactitud y atajos" aria-label="Acerca de Thermo" onClick={() => (dialog.value = 'about')}>
+      <button class="icon-btn" type="button" title="Acerca de la aplicación, exactitud y atajos" aria-label="Acerca de la aplicación" onClick={() => (dialog.value = 'about')}>
         <IconInfo />
       </button>
     </header>
@@ -266,12 +271,23 @@ function ToolRail() {
       <span class="rail-sep" />
       <button
         type="button"
-        class={`rail-btn${compare.value === 'split' ? ' is-on' : ''}`}
-        title={hasVisible ? 'Mostrar la foto visible al lado' : 'Esta termografía no tiene una foto visible asociada'}
-        aria-label="Mostrar la foto visible al lado"
-        aria-pressed={compare.value === 'split'}
+        class={`rail-btn${compare.value !== 'thermal' ? ' is-on' : ''}`}
+        title={
+          !hasVisible
+            ? 'Esta termografía no tiene una foto visible asociada'
+            : compare.value === 'thermal'
+              ? 'Mostrar la foto visible al lado'
+              : compare.value === 'split'
+                ? 'Fusionar la termografía con la foto'
+                : 'Volver a la termografía sola'
+        }
+        aria-label="Cambiar la vista de la foto visible"
+        aria-pressed={compare.value !== 'thermal'}
         disabled={!hasVisible}
-        onClick={() => (compare.value = compare.value === 'split' ? 'thermal' : 'split')}
+        onClick={() => {
+          compare.value = compare.value === 'thermal' ? 'split' : compare.value === 'split' ? 'fusion' : 'thermal';
+          if (compare.value !== 'fusion') aligning.value = false;
+        }}
       >
         <IconSplit />
       </button>
@@ -323,7 +339,7 @@ function StatusBar() {
     <footer class="status">
       {load ? (
         <span class="status-item" role="status">
-          Abriendo {load.done} de {load.total}…
+          {load.label ?? 'Abriendo'} {load.done} de {load.total}…
         </span>
       ) : doc ? (
         <>
@@ -365,7 +381,7 @@ function EmptyState({ onOpenFiles, onOpenFolder }: { onOpenFiles: () => void; on
     <div class="empty-state">
       <h1>Arrastra aquí tus termografías</h1>
       <p>
-        Thermo lee los archivos R-JPEG originales de la tarjeta del dron (los que terminan en <code>_T.JPG</code>). Si arrastras también las fotos visibles, las
+        La aplicación lee los archivos R-JPEG originales de la tarjeta del dron (los que terminan en <code>_T.JPG</code>). Si arrastras también las fotos visibles, las
         empareja por nombre. Nada sale de este computador.
       </p>
       <div class="empty-actions">
@@ -421,6 +437,7 @@ export function App() {
   useEffect(() => {
     prepareSaving();
     const stop = startFrameLoader();
+    const stopAutosave = startAutosave();
     // Abre con la imagen de ejemplo para que la herramienta no parta vacía.
     if (images.peek().length === 0) void loadDemo();
 
@@ -477,6 +494,7 @@ export function App() {
     window.addEventListener('keydown', onKey);
     return () => {
       stop();
+      stopAutosave();
       window.removeEventListener('keydown', onKey);
     };
   }, []);

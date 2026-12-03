@@ -1,4 +1,5 @@
 import type { MeasureParams } from '../core/radiometry';
+import type { Placement } from '../core/files';
 import type { Point, Shape } from '../core/roi';
 import type { Measurement, Reference } from '../ui/store';
 
@@ -8,6 +9,12 @@ export interface SavedAnalysis {
   measurements?: Measurement[];
   reference?: Reference;
   notes?: string;
+  /** Las áreas no cuentan el fondo frío. */
+  ignoreBackground?: boolean;
+  /** Carga del circuito durante la inspección (% de la nominal). */
+  loadPercent?: number | null;
+  /** Ubicación de la foto visible sobre la termografía. */
+  fusion?: Placement | null;
 }
 
 /**
@@ -115,6 +122,11 @@ export function parseProject(text: string): ProjectFile {
     const reference = cleanReference(entry.reference);
     if (reference) saved.reference = reference;
     if (typeof entry.notes === 'string') saved.notes = entry.notes;
+    if (typeof entry.ignoreBackground === 'boolean') saved.ignoreBackground = entry.ignoreBackground;
+    if (entry.loadPercent === null || (num(entry.loadPercent) && entry.loadPercent > 0)) saved.loadPercent = entry.loadPercent as number | null;
+    const f = entry.fusion as Record<string, unknown> | null | undefined;
+    if (f === null) saved.fusion = null;
+    else if (f && num(f.dx) && num(f.dy) && num(f.scale) && f.scale > 0) saved.fusion = { dx: f.dx, dy: f.dy, scale: f.scale };
     images[name] = saved;
   }
   return { app: 'thermo', version: 1, savedAt: typeof raw.savedAt === 'string' ? raw.savedAt : '', images };

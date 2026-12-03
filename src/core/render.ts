@@ -169,6 +169,8 @@ export interface ObjectProfile {
   max: number;
   /** Temperatura típica del objeto. */
   median: number;
+  /** Temperatura que separa el fondo del objeto; −Infinity si no hay un fondo separado. */
+  cutoff: number;
 }
 
 /**
@@ -191,9 +193,10 @@ export function objectProfile(temps: Float32Array): ObjectProfile | null {
       min: quantile(h, 0.1, bin + 1, above),
       max: h.max,
       median: quantile(h, 0.5, bin + 1, above),
+      cutoff: h.min + ((bin + 1) / BINS) * (h.max - h.min),
     };
   }
-  return { hasBackground: false, min: quantile(h, 0.01), max: h.max, median: quantile(h, 0.5) };
+  return { hasBackground: false, min: quantile(h, 0.01), max: h.max, median: quantile(h, 0.5), cutoff: -Infinity };
 }
 
 /** Calcula una escala de color adecuada para la imagen. */

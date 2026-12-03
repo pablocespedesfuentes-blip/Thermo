@@ -1,15 +1,16 @@
 import { batch, effect } from '@preact/signals';
 import { ThermoError } from '../core/errors';
-import { parseSegments } from '../core/jpeg';
+import { jpegSize, parseSegments } from '../core/jpeg';
 import { readMetadata } from '../core/metadata';
-import { clampParams, decodeSegments, temperaturesFor, type ThermalFrame } from '../core/rjpeg';
-import type { MeasureParams } from '../core/radiometry';
+import { clampParams, decodeSegments, type ThermalFrame } from '../core/rjpeg';
+import { solveEmissivity, type MeasureParams } from '../core/radiometry';
 import { autoRange, objectProfile, renderRgba } from '../core/render';
 import { buildPaletteLut, paletteById } from '../core/palettes';
 import { findHotspots, suggestHotspotThreshold } from '../core/analysis';
-import { pairKey } from '../core/files';
+import { pairKey, type Placement } from '../core/files';
 import type { Shape } from '../core/roi';
 import type { SavedAnalysis } from '../export/project';
+import { computeTemps } from './compute';
 import {
   checked,
   currentDoc,
@@ -17,10 +18,12 @@ import {
   currentId,
   display,
   failures,
+  frame as currentFrameData,
   images,
   loading,
   notify,
   selectedId,
+  settings,
   temps,
   visibles,
   type ImageDoc,
@@ -98,7 +101,8 @@ export function summarize(t: Float32Array): ImageSummary {
     n++;
   }
   const profile = objectProfile(t);
-  return n === 0 || !profile ? { min: NaN, max: NaN, mean: NaN, objectMedian: NaN } : { min, max, mean: sum / n, objectMedian: profile.median };
+  if (n === 0 || !profile) return { min: NaN, max: NaN, mean: NaN, objectMedian: NaN, excess: NaN };
+  return { min, max, mean: sum / n, objectMedian: profile.median, excess: max - profile.median };
 }
 
 function makeThumb(t: Float32Array, width: number, height: number): string | null {
@@ -126,6 +130,87 @@ function makeThumb(t: Float32Array, width: number, height: number): string | nul
 }
 
 // ---------------------------------------------------------------------------------------------
+// Guardado automático en el navegador
+
+const AUTOSAVE_KEY = 'thermo.analyses.v1';
+const AUTOSAVE_LIMIT = 400;
+type Autosaved = Record<string, SavedAnalysis & { t: number }>;
+
+const fileKey = (name: string, size: number) => `${name}|${size}`;
+
+function readAutosaved(): Autosaved {
+  try {
+    return JSON.parse(localStorage.getItem(AUTOSAVE_KEY) ?? '{}') as Autosaved;
+  } catch {
+    return {};
+  }
+}
+
+function hasAnalysis(doc: ImageDoc): boolean {
+  const p = doc.params;
+  const edited = (Object.keys(p) as Array<keyof MeasureParams>).some((k) => Math.abs(p[k] - doc.stored[k]) > 1e-6);
+  return doc.measurements.length > 0 || doc.notes.trim() !== '' || edited || doc.reference.type !== 'none' || doc.loadPercent !== null || !doc.ignoreBackground || doc.fusion !== null;
+}
+
+export function toSaved(doc: ImageDoc): SavedAnalysis {
+  return {
+    params: doc.params,
+    measurements: doc.measurements,
+    reference: doc.reference,
+    notes: doc.notes,
+    ignoreBackground: doc.ignoreBackground,
+    loadPercent: doc.loadPercent,
+    fusion: doc.fusion,
+  };
+}
+
+/** Guarda en el navegador el análisis de cada imagen abierta, para recuperarlo al volver a abrirla. */
+export function startAutosave(): () => void {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const stop = effect(() => {
+    const docs = images.value;
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      try {
+        const all = readAutosaved();
+        const now = Date.now();
+        for (const doc of docs) {
+          if (doc.demo) continue;
+          const key = fileKey(doc.name, doc.file.size);
+          if (hasAnalysis(doc)) all[key] = { ...toSaved(doc), t: now };
+          else delete all[key];
+        }
+        const keys = Object.keys(all);
+        if (keys.length > AUTOSAVE_LIMIT) {
+          keys.sort((a, b) => all[a].t - all[b].t);
+          for (const k of keys.slice(0, keys.length - AUTOSAVE_LIMIT)) delete all[k];
+        }
+        localStorage.setItem(AUTOSAVE_KEY, JSON.stringify(all));
+      } catch {
+        // sin almacenamiento disponible: el análisis vive solo mientras la página esté abierta
+      }
+    }, 600);
+  });
+  return () => {
+    clearTimeout(timer);
+    stop();
+  };
+}
+
+/** Cantidad de imágenes con análisis guardado en este navegador. */
+export function autosavedCount(): number {
+  return Object.keys(readAutosaved()).length;
+}
+
+export function clearAutosaved(): void {
+  try {
+    localStorage.removeItem(AUTOSAVE_KEY);
+  } catch {
+    // nada que borrar
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
 // Carga de archivos
 
 const yieldToUi = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
@@ -134,7 +219,7 @@ function isJpegName(name: string): boolean {
   return /\.jpe?g$/i.test(name);
 }
 
-/** Análisis guardados que esperan a que se carguen sus imágenes (por nombre de archivo). */
+/** Análisis de un proyecto abierto que esperan a que se carguen sus imágenes (por nombre de archivo). */
 const pendingAnalyses = new Map<string, SavedAnalysis>();
 
 export function queueAnalyses(entries: Record<string, SavedAnalysis>): number {
@@ -160,6 +245,9 @@ function applySaved(doc: ImageDoc, saved: SavedAnalysis): ImageDoc {
     measurements: Array.isArray(saved.measurements) ? saved.measurements : doc.measurements,
     reference: saved.reference ?? doc.reference,
     notes: typeof saved.notes === 'string' ? saved.notes : doc.notes,
+    ignoreBackground: typeof saved.ignoreBackground === 'boolean' ? saved.ignoreBackground : doc.ignoreBackground,
+    loadPercent: saved.loadPercent === undefined ? doc.loadPercent : saved.loadPercent,
+    fusion: saved.fusion === undefined ? doc.fusion : saved.fusion,
   };
 }
 
@@ -177,20 +265,23 @@ export async function addFiles(files: File[], hooks: AddFilesHooks = {}): Promis
   for (const p of projects) hooks.onProject?.(await p.text(), p.name);
   if (candidates.length === 0) {
     if (projects.length === 0 && files.length > 0) {
-      notify('Ninguno de los archivos es una imagen JPG. Thermo abre los R-JPEG originales del dron.', 'error');
+      notify('Ninguno de los archivos es una imagen JPG. Se abren los R-JPEG originales del dron.', 'error');
     }
     return;
   }
 
-  const known = new Set([...images.peek().map((d) => `${d.name}|${d.file.size}`), ...visibles.peek().map((v) => `${v.name}|${v.file.size}`)]);
+  const known = new Set([...images.peek().map((d) => fileKey(d.name, d.file.size)), ...visibles.peek().map((v) => fileKey(v.name, v.file.size))]);
+  const autosaved = hooks.demo ? {} : readAutosaved();
+  const clamp = settings.peek().clampLow;
   const newDocs: ImageDoc[] = [];
   const newVisibles: VisibleDoc[] = [];
   const newFailures: LoadFailure[] = [];
+  let restored = 0;
   loading.value = { done: 0, total: candidates.length };
 
   for (let i = 0; i < candidates.length; i++) {
     const file = candidates[i];
-    if (!known.has(`${file.name}|${file.size}`)) {
+    if (!known.has(fileKey(file.name, file.size))) {
       try {
         const bytes = new Uint8Array(await file.arrayBuffer());
         const segments = parseSegments(bytes);
@@ -198,7 +289,6 @@ export async function addFiles(files: File[], hooks: AddFilesHooks = {}): Promis
           const frame = decodeSegments(segments);
           const id = newId('i');
           cacheFrame(id, frame);
-          const t = temperaturesFor(frame, frame.stored);
           let doc: ImageDoc = {
             id,
             name: file.name,
@@ -214,20 +304,36 @@ export async function addFiles(files: File[], hooks: AddFilesHooks = {}): Promis
             measurements: [],
             reference: { type: 'none' },
             notes: '',
+            ignoreBackground: true,
+            loadPercent: null,
             visibleId: null,
-            summary: summarize(t),
-            thumb: makeThumb(t, frame.width, frame.height),
+            fusion: null,
+            summary: null,
+            thumb: null,
             demo: hooks.demo === true,
           };
-          const saved = pendingAnalyses.get(file.name);
+          const saved = pendingAnalyses.get(file.name) ?? autosaved[fileKey(file.name, file.size)];
           if (saved) {
             doc = applySaved(doc, saved);
-            pendingAnalyses.delete(file.name);
+            if (!pendingAnalyses.delete(file.name)) restored++;
           }
+          const t = computeTemps(frame, doc.params, clamp);
+          doc.summary = summarize(t);
+          doc.thumb = makeThumb(t, frame.width, frame.height);
           newDocs.push(doc);
         } catch (err) {
           if (err instanceof ThermoError && err.code === 'not-radiometric') {
-            newVisibles.push({ id: newId('v'), name: file.name, file, url: URL.createObjectURL(file), key: pairKey(file.name) });
+            const size = jpegSize(segments);
+            newVisibles.push({
+              id: newId('v'),
+              name: file.name,
+              file,
+              url: URL.createObjectURL(file),
+              key: pairKey(file.name),
+              width: size?.width ?? 0,
+              height: size?.height ?? 0,
+              focal35: readMetadata(segments).focalLength35,
+            });
           } else {
             throw err;
           }
@@ -249,9 +355,9 @@ export async function addFiles(files: File[], hooks: AddFilesHooks = {}): Promis
       if (doc.visibleId) return doc;
       const key = pairKey(doc.name);
       if (!key) return doc;
-      // prefiere el zoom (mismo encuadre aproximado) y, si no hay, el gran angular
+      // prefiere el gran angular: cubre todo el encuadre de la térmica; el zoom solo una parte
       const matches = allVisibles.filter((v) => v.key === key);
-      const best = matches.find((v) => /_Z[._]/i.test(v.name)) ?? matches[0];
+      const best = matches.find((v) => /_[VW][._]/i.test(v.name)) ?? matches[0];
       return best ? { ...doc, visibleId: best.id } : doc;
     });
     visibles.value = allVisibles;
@@ -274,6 +380,7 @@ export async function addFiles(files: File[], hooks: AddFilesHooks = {}): Promis
   } else if (newDocs.length > 0) {
     const parts = [`${newDocs.length} ${newDocs.length === 1 ? 'termografía abierta' : 'termografías abiertas'}`];
     if (newVisibles.length) parts.push(`${newVisibles.length} ${newVisibles.length === 1 ? 'foto visible' : 'fotos visibles'} (${paired} emparejadas)`);
+    if (restored) parts.push(`análisis recuperado en ${restored}`);
     if (newFailures.length) parts.push(`${newFailures.length} sin abrir`);
     notify(parts.join(' · '), newFailures.length ? 'error' : 'info');
   } else if (newFailures.length > 0) {
@@ -323,10 +430,10 @@ export function redo(): void {
 
 const LABEL_PREFIX: Record<Shape['type'], string> = { spot: 'P', line: 'L', rect: 'R', ellipse: 'E', polygon: 'Pol' };
 
-function nextLabel(doc: ImageDoc, type: Shape['type']): string {
+function nextLabel(measurements: Measurement[], type: Shape['type']): string {
   const prefix = LABEL_PREFIX[type];
   let max = 0;
-  for (const m of doc.measurements) {
+  for (const m of measurements) {
     const match = m.label.match(new RegExp(`^${prefix}(\\d+)$`));
     if (match) max = Math.max(max, Number(match[1]));
   }
@@ -336,7 +443,7 @@ function nextLabel(doc: ImageDoc, type: Shape['type']): string {
 export function addMeasurement(shape: Shape, select = true): string | null {
   const doc = currentDoc.peek();
   if (!doc) return null;
-  const m: Measurement = { id: newId('m'), label: nextLabel(doc, shape.type), shape };
+  const m: Measurement = { id: newId('m'), label: nextLabel(doc.measurements, shape.type), shape };
   commit(doc, { measurements: [...doc.measurements, m] });
   if (select) selectedId.value = m.id;
   return m.id;
@@ -380,25 +487,68 @@ export function setReference(reference: Reference): void {
   if (doc) commit(doc, { reference });
 }
 
+/** Agrega puntos sobre las zonas más calientes de unas temperaturas, sin duplicar los que ya existen. */
+function withHotspots(existing: Measurement[], t: Float32Array, width: number, height: number, maxCount: number): Measurement[] {
+  const spots = findHotspots(t, width, height, { threshold: suggestHotspotThreshold(t), minArea: 2, maxCount });
+  let measurements = existing;
+  for (const s of spots) {
+    const exists = measurements.some((m) => m.shape.type === 'spot' && Math.hypot(m.shape.x - (s.x + 0.5), m.shape.y - (s.y + 0.5)) < 3);
+    if (exists) continue;
+    measurements = [...measurements, { id: newId('m'), label: nextLabel(measurements, 'spot'), shape: { type: 'spot', x: s.x + 0.5, y: s.y + 0.5, radius: 0 } }];
+  }
+  return measurements;
+}
+
 /** Marca las zonas más calientes de la imagen actual con puntos de medición. */
 export function detectHotspots(maxCount = 5): number {
   const doc = currentDoc.peek();
   const t = temps.peek();
   if (!doc || !t) return 0;
-  const spots = findHotspots(t, doc.width, doc.height, { threshold: suggestHotspotThreshold(t), minArea: 2, maxCount });
-  if (spots.length === 0) return 0;
-  let measurements = doc.measurements;
-  const working = { ...doc };
-  for (const s of spots) {
-    // no duplica un punto que ya está sobre la misma zona
-    const exists = measurements.some((m) => m.shape.type === 'spot' && Math.hypot(m.shape.x - (s.x + 0.5), m.shape.y - (s.y + 0.5)) < 3);
-    if (exists) continue;
-    working.measurements = measurements;
-    measurements = [...measurements, { id: newId('m'), label: nextLabel(working, 'spot'), shape: { type: 'spot', x: s.x + 0.5, y: s.y + 0.5, radius: 0 } }];
-  }
+  const measurements = withHotspots(doc.measurements, t, doc.width, doc.height, maxCount);
   const added = measurements.length - doc.measurements.length;
   if (added > 0) commit(doc, { measurements });
   return added;
+}
+
+/** Marca las zonas más calientes en todas las imágenes que todavía no tienen mediciones. */
+export async function detectHotspotsAll(maxCount = 3): Promise<number> {
+  const targets = images.peek().filter((d) => d.measurements.length === 0 && !d.demo);
+  let touched = 0;
+  for (let i = 0; i < targets.length; i++) {
+    loading.value = { done: i, total: targets.length, label: 'Buscando zonas calientes' };
+    try {
+      const doc = targets[i];
+      const frame = await ensureFrame(doc);
+      const measurements = withHotspots([], computeTemps(frame, doc.params, settings.peek().clampLow), doc.width, doc.height, maxCount);
+      if (measurements.length) {
+        patchDoc(doc.id, { measurements });
+        touched++;
+      }
+    } catch {
+      // una imagen que ya no se puede leer no detiene el resto
+    }
+    await yieldToUi();
+  }
+  loading.value = null;
+  return touched;
+}
+
+/**
+ * Calcula la emisividad con que una medición marcaría una temperatura conocida y se la asigna.
+ * Usa el píxel del punto, o el píxel más caliente del área.
+ * @returns la emisividad encontrada, o null si ninguna entre 0,10 y 1,00 sirve
+ */
+export function calibrateEmissivity(measurementId: string, knownCelsius: number, at: { x: number; y: number }): number | null {
+  const doc = currentDoc.peek();
+  const frame = currentFrameData.peek();
+  if (!doc || !frame) return null;
+  const x = Math.min(doc.width - 1, Math.max(0, Math.floor(at.x)));
+  const y = Math.min(doc.height - 1, Math.max(0, Math.floor(at.y)));
+  const solved = solveEmissivity(frame.model, doc.params, frame.raw[y * doc.width + x] >> 2, knownCelsius);
+  if (solved === null) return null;
+  const emissivity = Math.round(Math.min(1, Math.max(doc.limits.emissivity[0], solved)) * 100) / 100;
+  updateMeasurement(measurementId, { emissivity });
+  return emissivity;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -427,7 +577,7 @@ export async function refreshSummary(id: string): Promise<void> {
     const frame = await ensureFrame(doc);
     const latest = images.peek().find((d) => d.id === id);
     if (!latest) return;
-    patchDoc(id, { summary: summarize(temperaturesFor(frame, latest.params)) });
+    patchDoc(id, { summary: summarize(computeTemps(frame, latest.params, settings.peek().clampLow)) });
   } catch {
     // el archivo ya no se puede leer: se conserva el resumen anterior
   }
@@ -447,7 +597,19 @@ export function setNotes(id: string, notes: string): void {
 }
 
 export function setVisible(id: string, visibleId: string | null): void {
-  patchDoc(id, { visibleId });
+  patchDoc(id, { visibleId, fusion: null });
+}
+
+export function setIgnoreBackground(id: string, ignoreBackground: boolean): void {
+  patchDoc(id, { ignoreBackground });
+}
+
+export function setLoadPercent(id: string, loadPercent: number | null): void {
+  patchDoc(id, { loadPercent });
+}
+
+export function setFusion(id: string, fusion: Placement | null): void {
+  patchDoc(id, { fusion });
 }
 
 export function go(offset: number): void {
@@ -491,10 +653,10 @@ export async function loadDemo(): Promise<void> {
   const normal: Measurement = { id: newId('m'), label: 'P2', shape: { type: 'spot', ...DEMO_POINTS.normalClamp, radius: 1 }, note: 'Grampa lado izquierdo (referencia)' };
   const area: Measurement = { id: newId('m'), label: 'R1', shape: { type: 'rect', ...DEMO_POINTS.insulators }, emissivity: 0.92, note: 'Cadena de aisladores' };
   patchDoc(doc.id, {
-    meta: { make: 'Thermo', model: 'Escena sintética', focalLength: 9.1, dji: {} },
+    meta: { make: 'Ejemplo', model: 'Escena sintética', focalLength: 9.1, dji: {} },
     measurements: [hot, normal, area],
     reference: { type: 'measurement', id: normal.id },
-    notes: 'Imagen de ejemplo generada por Thermo. No corresponde a una inspección real.',
+    notes: 'Imagen de ejemplo generada por la aplicación. No corresponde a una inspección real.',
   });
   selectedId.value = hot.id;
 }

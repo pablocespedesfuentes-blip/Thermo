@@ -1,11 +1,11 @@
 import { useMemo, useState } from 'preact/hooks';
-import { formatNumber, formatTemp, toUnit, UNIT_SYMBOL } from '../core/units';
-import { applyParamsTo, openImage, removeImages } from './actions';
-import { exportBatchCsv } from './exports';
-import { IconDownload, IconReport, IconTrash } from './icons';
+import { deltaToUnit, formatDelta, formatNumber, formatTemp, toUnit, UNIT_SYMBOL } from '../core/units';
+import { applyParamsTo, detectHotspotsAll, openImage, removeImages } from './actions';
+import { exportBatchCsv, exportWorkbook } from './exports';
+import { IconDownload, IconFlame, IconReport, IconTrash } from './icons';
 import { checked, currentDoc, dialog, images, notify, settings, view, type ImageDoc } from './store';
 
-type SortKey = 'name' | 'date' | 'max' | 'measurements';
+type SortKey = 'name' | 'date' | 'max' | 'excess' | 'measurements';
 
 function dateText(iso: string | undefined): string {
   if (!iso) return '—';
@@ -13,28 +13,34 @@ function dateText(iso: string | undefined): string {
   return m ? `${m[3]}-${m[2]}-${m[1]} ${m[4]}:${m[5]}` : iso;
 }
 
+const parse = (text: string) => Number.parseFloat(text.replace(',', '.'));
+
 /** Vista de lote: todas las imágenes abiertas en una tabla, con filtro, orden y acciones en conjunto. */
 export function Library() {
   const unit = settings.value.unit;
   const sym = UNIT_SYMBOL[unit];
   const [query, setQuery] = useState('');
   const [minTemp, setMinTemp] = useState('');
+  const [minExcess, setMinExcess] = useState('');
   const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 }>({ key: 'name', dir: 1 });
   const all = images.value;
   const selected = checked.value;
 
   const rows = useMemo(() => {
     const q = query.trim().toLowerCase();
-    const threshold = Number.parseFloat(minTemp.replace(',', '.'));
+    const threshold = parse(minTemp);
+    const excess = parse(minExcess);
     const filtered = all.filter((d) => {
       if (q && !d.name.toLowerCase().includes(q) && !d.notes.toLowerCase().includes(q)) return false;
       if (Number.isFinite(threshold) && !(d.summary && toUnit(d.summary.max, unit) >= threshold)) return false;
+      if (Number.isFinite(excess) && !(d.summary && deltaToUnit(d.summary.excess, unit) >= excess)) return false;
       return true;
     });
     const value = (d: ImageDoc): string | number => {
       if (sort.key === 'name') return d.name;
       if (sort.key === 'date') return d.meta.dateTime ?? '';
       if (sort.key === 'max') return d.summary?.max ?? -Infinity;
+      if (sort.key === 'excess') return d.summary?.excess ?? -Infinity;
       return d.measurements.length;
     };
     return [...filtered].sort((a, b) => {
@@ -42,7 +48,7 @@ export function Library() {
       const vb = value(b);
       return (va < vb ? -1 : va > vb ? 1 : 0) * sort.dir;
     });
-  }, [all, query, minTemp, sort, unit]);
+  }, [all, query, minTemp, minExcess, sort, unit]);
 
   const toggle = (id: string) => {
     const next = new Set(selected);
@@ -58,6 +64,10 @@ export function Library() {
   const arrow = (key: SortKey) => (sort.key === key ? (sort.dir === 1 ? ' ↑' : ' ↓') : '');
   const ids = [...selected].filter((id) => all.some((d) => d.id === id));
   const current = currentDoc.value;
+  const open = (id: string) => {
+    openImage(id);
+    view.value = 'analysis';
+  };
 
   return (
     <div class="library">
@@ -73,22 +83,45 @@ export function Library() {
             <span class="field-suffix">{sym}</span>
           </span>
         </label>
+        <label class="field field-inline" for="lib-excess" title="Exceso: cuánto supera el punto más caliente a la temperatura típica del objeto en la misma imagen. Sirve para encontrar rápido las imágenes con algo anormal.">
+          <span class="field-label">Exceso desde</span>
+          <span class="field-box">
+            <input id="lib-excess" type="text" inputMode="decimal" value={minExcess} onInput={(e) => setMinExcess((e.currentTarget as HTMLInputElement).value)} />
+            <span class="field-suffix">{sym}</span>
+          </span>
+        </label>
         <span class="library-count">
           {rows.length} de {all.length} {all.length === 1 ? 'imagen' : 'imágenes'}
           {ids.length > 0 && ` · ${ids.length} marcadas`}
         </span>
         <div class="library-actions">
-          <button class="btn btn-ghost" type="button" disabled={ids.length === 0 || !current} title="Copia los parámetros de la imagen abierta a las marcadas"
-            onClick={() => current && void applyParamsTo(ids.filter((id) => id !== current.id), current.params).then(() => notify('Parámetros aplicados a las imágenes marcadas.'))}>
-            Aplicar parámetros de la imagen abierta
+          <button
+            class="btn btn-ghost"
+            type="button"
+            title="Marca con puntos las zonas más calientes de cada imagen que todavía no tiene mediciones"
+            onClick={() => void detectHotspotsAll().then((n) => notify(n > 0 ? `Zonas calientes marcadas en ${n} ${n === 1 ? 'imagen' : 'imágenes'}.` : 'No había imágenes sin mediciones.'))}
+          >
+            <IconFlame /> Detectar en todas
+          </button>
+          <button
+            class="btn btn-ghost"
+            type="button"
+            disabled={ids.length === 0 || !current}
+            title="Copia los parámetros de la imagen abierta a las marcadas"
+            onClick={() => current && void applyParamsTo(ids.filter((id) => id !== current.id), current.params).then(() => notify('Parámetros aplicados a las imágenes marcadas.'))}
+          >
+            Aplicar parámetros
+          </button>
+          <button class="btn btn-ghost" type="button" onClick={() => void exportWorkbook(ids.length ? ids : undefined)} title="Libro Excel con el resumen y todas las mediciones">
+            <IconDownload /> Excel
           </button>
           <button class="btn btn-ghost" type="button" onClick={() => void exportBatchCsv(ids.length ? ids : undefined)}>
-            <IconDownload /> Resumen CSV
+            CSV
           </button>
           <button class="btn btn-primary" type="button" disabled={all.length === 0} onClick={() => (dialog.value = 'report')}>
             <IconReport /> Informe
           </button>
-          <button class="icon-btn" type="button" disabled={ids.length === 0} title="Quitar las imágenes marcadas de Thermo (no borra los archivos)" aria-label="Quitar las imágenes marcadas" onClick={() => removeImages(ids)}>
+          <button class="icon-btn" type="button" disabled={ids.length === 0} title="Quitar las imágenes marcadas (no borra los archivos)" aria-label="Quitar las imágenes marcadas" onClick={() => removeImages(ids)}>
             <IconTrash />
           </button>
         </div>
@@ -122,6 +155,11 @@ export function Library() {
                 Típica
               </th>
               <th scope="col" class="num">
+                <button type="button" class="th-sort" onClick={() => sortBy('excess')}>
+                  Exceso{arrow('excess')}
+                </button>
+              </th>
+              <th scope="col" class="num">
                 ε
               </th>
               <th scope="col" class="num">
@@ -142,12 +180,12 @@ export function Library() {
                   <input type="checkbox" aria-label={`Marcar ${d.name}`} checked={selected.has(d.id)} onChange={() => toggle(d.id)} />
                 </td>
                 <td class="thumb-cell">
-                  <button type="button" class="thumb-btn" onClick={() => (openImage(d.id), (view.value = 'analysis'))} aria-label={`Abrir ${d.name}`}>
+                  <button type="button" class="thumb-btn" onClick={() => open(d.id)} aria-label={`Abrir ${d.name}`}>
                     {d.thumb ? <img src={d.thumb} alt="" width="80" height="64" /> : <span class="thumb-missing" />}
                   </button>
                 </td>
                 <th scope="row">
-                  <button type="button" class="link-row" onClick={() => (openImage(d.id), (view.value = 'analysis'))}>
+                  <button type="button" class="link-row" onClick={() => open(d.id)}>
                     {d.name}
                   </button>
                   {d.warnings.length > 0 && <span class="pill is-warn">aprox.</span>}
@@ -156,6 +194,7 @@ export function Library() {
                 <td>{dateText(d.meta.dateTime)}</td>
                 <td class="num strong">{d.summary ? formatTemp(d.summary.max, unit) : '—'}</td>
                 <td class="num">{d.summary ? formatTemp(d.summary.objectMedian, unit) : '—'}</td>
+                <td class="num">{d.summary ? formatDelta(d.summary.excess, unit) : '—'}</td>
                 <td class="num">{formatNumber(d.params.emissivity, 2)}</td>
                 <td class="num">{formatNumber(d.params.distance, 1)} m</td>
                 <td class="num">{d.measurements.length || ''}</td>
