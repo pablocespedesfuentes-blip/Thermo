@@ -152,6 +152,8 @@ describe('proyecto guardado', () => {
     expect(cleanAnalysis([1, 2])).toEqual({});
     expect(cleanAnalysis({ notes: 5, measurements: 'no', params: { emissivity: 'x' } })).toEqual({});
     expect(cleanAnalysis({ notes: 'ok', loadPercent: 60 })).toEqual({ notes: 'ok', loadPercent: 60 });
+    expect(cleanAnalysis({ backgroundCutoff: -3.5 })).toEqual({ backgroundCutoff: -3.5 });
+    expect(cleanAnalysis({ backgroundCutoff: 'frío' })).toEqual({});
   });
 
   it('rechaza un proyecto de una versión más nueva que no sabe leer', () => {

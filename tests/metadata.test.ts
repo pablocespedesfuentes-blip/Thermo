@@ -44,6 +44,25 @@ describe('readMetadata: EXIF', () => {
     expect(m.software).toBe('10.00.03.09');
   });
 
+  it('un segundo bloque EXIF sin esos datos (lo agrega DJI Thermal Analysis Tool al guardar) no borra los del primero', () => {
+    const added = buildExif({
+      0x011a: { type: 'rational', value: [[72, 1]] },
+      0x011b: { type: 'rational', value: [[72, 1]] },
+      0x0128: { type: 'short', value: [2] },
+      0x8769: { type: 'ifd', entries: { 0xa001: { type: 'short', value: [1] } } },
+    });
+    const m = meta([
+      { marker: 0xe1, payload: exif },
+      { marker: 0xe1, payload: added },
+    ]);
+    expect(m.model).toBe('M3T');
+    expect(m.software).toBe('10.00.03.09');
+    expect(m.dateTime).toBe('2024-03-15T10:42:05');
+    expect(m.focalLength35).toBe(40);
+    expect(m.serial).toBe('1581F5FKD232500B1234');
+    expect(m.gps!.latitude).toBeLessThan(0);
+  });
+
   it('prefiere la fecha de captura original y la entrega en formato ISO', () => {
     const m = meta([{ marker: 0xe1, payload: exif }]);
     expect(m.dateTime).toBe('2024-03-15T10:42:05');

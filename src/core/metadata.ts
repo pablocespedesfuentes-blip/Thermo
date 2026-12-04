@@ -137,24 +137,26 @@ function readExif(payload: Uint8Array, meta: ImageMetadata): void {
   if (order !== 0x4949 && order !== 0x4d4d) return;
   const little = order === 0x4949;
   const ifd0 = readIfd(tiff, tiff.getUint32(4, little), little);
-  meta.description = str(ifd0, 0x010e);
-  meta.make = str(ifd0, 0x010f);
-  meta.model = str(ifd0, 0x0110);
-  meta.software = str(ifd0, 0x0131);
+  // Un archivo puede traer más de un bloque EXIF: al guardarlo, DJI Thermal Analysis Tool agrega uno
+  // pequeño después del de la cámara. Vale el primer valor encontrado; los bloques siguientes solo completan.
+  meta.description ??= str(ifd0, 0x010e);
+  meta.make ??= str(ifd0, 0x010f);
+  meta.model ??= str(ifd0, 0x0110);
+  meta.software ??= str(ifd0, 0x0131);
   let date = isoDate(str(ifd0, 0x0132));
 
   const exifOffset = num(ifd0, 0x8769);
   if (exifOffset !== undefined) {
     const exif = readIfd(tiff, exifOffset, little);
     date = isoDate(str(exif, 0x9003)) ?? date;
-    meta.focalLength = num(exif, 0x920a);
-    meta.focalLength35 = num(exif, 0xa405);
-    meta.serial = str(exif, 0xa431);
+    meta.focalLength ??= num(exif, 0x920a);
+    meta.focalLength35 ??= num(exif, 0xa405);
+    meta.serial ??= str(exif, 0xa431);
   }
-  meta.dateTime = date;
+  meta.dateTime ??= date;
 
   const gpsOffset = num(ifd0, 0x8825);
-  if (gpsOffset !== undefined) {
+  if (gpsOffset !== undefined && !meta.gps) {
     const gps = readIfd(tiff, gpsOffset, little);
     const latitude = degrees(gps, 0x0002, 0x0001, 'S');
     const longitude = degrees(gps, 0x0004, 0x0003, 'W');

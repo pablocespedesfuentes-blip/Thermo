@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { objectProfile, type ObjectProfile } from '../src/core/render';
 import { decodeRjpeg, temperaturesFor } from '../src/core/rjpeg';
 import { ThermoError } from '../src/core/errors';
-import { allCriteria, backgroundMask, computeDeltas, computeResults, criterionFor, excludesBackground, worstSeverity, type MeasurementResult } from '../src/ui/compute';
+import { allCriteria, backgroundCutoff, backgroundMask, computeDeltas, computeResults, criterionFor, excludesBackground, worstSeverity, type MeasurementResult } from '../src/ui/compute';
 import type { AppSettings, ImageDoc } from '../src/ui/store';
 import { samplesDir } from './helpers/samples';
 
@@ -27,6 +27,7 @@ function docWith(patch: Partial<ImageDoc>): ImageDoc {
     measurements: [],
     reference: { type: 'none' },
     ignoreBackground: null,
+    backgroundCutoff: null,
     loadPercent: null,
     ambientParam: false,
     ...patch,
@@ -48,6 +49,24 @@ describe('cuándo se deja el fondo fuera de las áreas', () => {
   it('la elección del usuario manda en los dos sentidos', () => {
     expect(excludesBackground({ ignoreBackground: false }, sky)).toBe(false);
     expect(excludesBackground({ ignoreBackground: true }, ground)).toBe(true);
+  });
+
+  it('el umbral es el automático, salvo que el usuario fije el suyo', () => {
+    expect(backgroundCutoff({ backgroundCutoff: null }, sky)).toBe(-15);
+    expect(backgroundCutoff({ backgroundCutoff: 2.5 }, sky)).toBe(2.5);
+  });
+
+  it('con un umbral propio, la máscara usa ese valor', () => {
+    const W = 20;
+    const H = 10;
+    // cielo a −40 °C arriba, una franja de horizonte a −3 °C y el objeto a 10 °C abajo
+    const temps = Float32Array.from({ length: W * H }, (_, i) => (i < 60 ? -40 : i < 120 ? -3 : 10));
+    const whole = { id: 'r', label: 'R1', shape: { type: 'rect' as const, x: 0, y: 0, w: W, h: H } };
+    const auto = docWith({ measurements: [whole], ignoreBackground: true });
+    const manual = docWith({ measurements: [whole], ignoreBackground: true, backgroundCutoff: 5 });
+    const mean = (doc: ImageDoc) => computeResults(doc, temps, () => temps, backgroundMask(doc, temps))[0].stats!.mean;
+    expect(mean(manual)).toBe(10);
+    expect(mean(auto)).toBeLessThanOrEqual(10);
   });
 
   it('sin un fondo separado no hay nada que excluir', () => {

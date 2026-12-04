@@ -128,9 +128,64 @@ describe('qué se considera cielo', () => {
     )!;
     expect(p.sky).toBe(true);
     expect(p.hasBackground).toBe(true);
-    expect(p.cutoff).toBeCloseTo(SKY_LIMIT, 1);
-    expect(p.median).toBeGreaterThan(-10);
+    // el corte deja fuera los bordes mezclados (−8 °C) y la típica es la del conductor
+    expect(p.cutoff).toBeGreaterThan(-8);
+    expect(p.cutoff).toBeLessThanOrEqual(0);
+    expect(p.median).toBeCloseTo(15, 0);
     expect(p.max).toBe(15);
+  });
+
+  it('torre de celosía contra el cielo, como en una inspección real: el corte queda entre los píxeles mezclados y el objeto', () => {
+    // 85 % de cielo saturado a −41 °C, su cola hasta −20 °C, un 5 % de píxeles mezclados de −20 a −6 °C
+    // y solo un 4 % de objeto resuelto, entre 4 y 12 °C
+    const p = objectProfile(
+      scene((x, y) => {
+        if (y < 85) return -41;
+        if (y < 91) return -41 + ((y - 85) / 6) * 21;
+        if (y < 96) return -20 + ((y - 91 + x / W) / 5) * 14;
+        return 4 + (x / W) * 8;
+      }),
+      W,
+      H,
+    )!;
+    expect(p.sky).toBe(true);
+    expect(p.cutoff).toBeGreaterThan(-8);
+    expect(p.cutoff).toBeLessThanOrEqual(0);
+    expect(p.median).toBeGreaterThan(4);
+    expect(p.median).toBeLessThan(12);
+    // la escala de color sigue partiendo más abajo, para que las estructuras delgadas no desaparezcan
+    expect(p.min).toBeLessThan(p.cutoff);
+  });
+
+  it('cielo que hacia el horizonte sube sobre −20 °C: esa franja también queda como cielo', () => {
+    // un tercio del cuadro es cielo entre −20 y −9 °C; el objeto está entre 0 y 9 °C
+    const p = objectProfile(
+      scene((x, y) => {
+        if (y < 30) return -41;
+        if (y < 55) return -41 + ((y - 30) / 25) * 21;
+        if (y < 90) return -20 + ((y - 55) / 35) * 11;
+        return (x / W) * 9;
+      }),
+      W,
+      H,
+    )!;
+    expect(p.sky).toBe(true);
+    expect(p.cutoff).toBeGreaterThan(-9);
+    expect(p.cutoff).toBeLessThanOrEqual(0);
+    expect(p.median).toBeGreaterThan(0);
+    expect(p.median).toBeLessThan(9);
+    // la escala de color se concentra en el objeto: la franja del horizonte no se lleva la mitad de la paleta
+    expect(p.min).toBeGreaterThan(-15);
+    expect(p.min).toBeLessThan(p.cutoff);
+  });
+
+  it('un objeto frío y parejo contra el cielo no se parte en dos', () => {
+    // objeto entre −12 y −2 °C: no hay cola de cielo que separar
+    const p = objectProfile(scene((x, y) => (y < 70 ? -40 : -12 + (x / W) * 10)), W, H)!;
+    expect(p.sky).toBe(true);
+    expect(p.cutoff).toBeCloseTo(SKY_LIMIT, 1);
+    expect(p.median).toBeGreaterThan(-9);
+    expect(p.median).toBeLessThan(-5);
   });
 
   it('con el recorte a −20 °C activado el cielo se sigue reconociendo', () => {
@@ -141,9 +196,11 @@ describe('qué se considera cielo', () => {
 
   it('con cielo y además un equipo muy caliente, el suelo no se trata como cielo', () => {
     // 60 % cielo a −40, 39 % suelo a 15 °C, 1 % equipo a 90 °C
-    const p = objectProfile(scene((x, y) => (y < 60 ? -40 : x < 5 && y > 80 ? 90 : 15 + (x % 4) * 0.1)))!;
+    const p = objectProfile(scene((x, y) => (y < 60 ? -40 : x < 5 && y > 80 ? 90 : 15 + (x % 4) * 0.1)), W, H)!;
     expect(p.sky).toBe(true);
-    expect(p.cutoff).toBeLessThan(0);
+    // el corte nunca sube de 0 °C por sí solo: el suelo a 15 °C sigue siendo objeto
+    expect(p.cutoff).toBeLessThanOrEqual(0);
+    expect(p.median).toBeCloseTo(15, 0);
   });
 
   it('un cuadro que es solo cielo no tiene objeto que separar', () => {

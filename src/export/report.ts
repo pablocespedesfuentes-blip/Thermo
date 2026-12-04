@@ -93,7 +93,7 @@ export async function collectReport(inputs: ReportInputs): Promise<ReportData> {
       visible: visible ? await visiblePicture(visible) : null,
       results,
       deltas,
-      summary: summarize(temps),
+      summary: summarize(temps, doc.width, doc.height),
       referenceValue: referenceValue(doc, results),
     });
     inputs.onProgress?.(i + 1, docs.length);
@@ -214,7 +214,7 @@ function summaryRows(data: ReportData): MeasurementRow[] {
 }
 
 const MEASUREMENT_HEADER = ['Medición', 'Tipo', 'Máx. / valor', 'Promedio', 'Mínimo', 'Emisividad', 'Diferencia', 'Evaluación y acción'];
-const MEASUREMENT_WIDTHS = [0.9, 1.1, 1.2, 1, 1, 1, 1.6, 2.6];
+const MEASUREMENT_WIDTHS = [0.9, 1.1, 1.2, 1, 1, 1.25, 1.5, 2.45];
 
 /** Texto con la cantidad de imágenes por resultado: «2 con discrepancia mayor · 1 normal · 3 sin evaluar». */
 function findingsText(data: ReportData): string {

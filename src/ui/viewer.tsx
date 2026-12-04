@@ -40,7 +40,10 @@ export const zoomPercent = signal(100);
 export function placementFor(doc: ImageDoc, visible: VisibleDoc): Placement {
   return (
     doc.fusion ??
-    fusionPlacement({ width: doc.width, height: doc.height, focal35: doc.meta.focalLength35 }, { width: visible.width, height: visible.height, focal35: visible.focal35 })
+    fusionPlacement(
+      { width: doc.width, height: doc.height, focal35: doc.meta.focalLength35, model: doc.meta.model },
+      { width: visible.width, height: visible.height, focal35: visible.focal35 },
+    )
   );
 }
 

@@ -109,6 +109,10 @@ async function main() {
   await page.waitForFunction(() => /\u2212\d/.test(document.querySelector('.mtable tbody tr:nth-child(3)')?.textContent ?? ''), null, { timeout: 5000 }).catch(() => {});
   check('al desactivar «Excluir el cielo», el mínimo vuelve a ser el del cielo', num((await rowText('R1')).trim().split(' ')[3]) < -20, await rowText('R1'));
   await page.locator('label[for="m-ignore-bg"]').click();
+  // Tras marcar una casilla el foco queda en ella: los atajos de herramienta deben seguir respondiendo.
+  await page.keyboard.press('4');
+  check('después de usar una casilla, el atajo «4» sigue eligiendo el rectángulo', (await page.getByRole('button', { name: 'Rectángulo', exact: true }).getAttribute('aria-pressed')) === 'true');
+  await page.keyboard.press('1');
   await page.screenshot({ path: join(OUT, '01-ejemplo.png') });
 
   // ------------------------------------------------------------------ 2. Abrir muestras reales

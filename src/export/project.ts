@@ -11,6 +11,8 @@ export interface SavedAnalysis {
   notes?: string;
   /** Las áreas no cuentan el fondo frío. Sin indicación, se decide sola: solo si la imagen tiene cielo. */
   ignoreBackground?: boolean;
+  /** Temperatura bajo la cual un píxel es fondo, si el usuario fijó la suya (°C). */
+  backgroundCutoff?: number;
   /** Carga del circuito durante la inspección (% de la nominal). */
   loadPercent?: number | null;
   /** Ubicación de la foto visible sobre la termografía. */
@@ -111,6 +113,7 @@ export function cleanAnalysis(value: unknown): SavedAnalysis {
   if (reference) saved.reference = reference;
   if (typeof entry.notes === 'string') saved.notes = entry.notes;
   if (typeof entry.ignoreBackground === 'boolean') saved.ignoreBackground = entry.ignoreBackground;
+  if (num(entry.backgroundCutoff)) saved.backgroundCutoff = entry.backgroundCutoff;
   if (entry.loadPercent === null || (num(entry.loadPercent) && entry.loadPercent > 0)) saved.loadPercent = entry.loadPercent as number | null;
   const f = entry.fusion as Record<string, unknown> | null | undefined;
   if (f === null) saved.fusion = null;

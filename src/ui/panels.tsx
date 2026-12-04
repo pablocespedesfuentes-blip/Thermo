@@ -11,6 +11,7 @@ import {
   detectHotspots,
   removeMeasurement,
   resetParams,
+  setBackgroundCutoff,
   setFusion,
   setIgnoreBackground,
   setLoadPercent,
@@ -21,7 +22,7 @@ import {
   updateMeasurement,
 } from './actions';
 import { Histogram, Profile } from './charts';
-import { criterionFor, excludesBackground } from './compute';
+import { backgroundCutoff, criterionFor, excludesBackground } from './compute';
 import { IconFlame, IconStar, IconTrash, IconWarning } from './icons';
 import { SEVERITY_COLORS } from './overlay';
 import type { MeasurementResult } from './compute';
@@ -375,9 +376,25 @@ function MeasurementsSection({ doc }: { doc: ImageDoc }) {
             onChange={(on) => setIgnoreBackground(doc.id, on)}
           />
           {excludesBackground(doc, profile.value) && (
-            <p class="note">
-              En líneas y áreas queda fuera lo que marca bajo {formatTemp(profile.value.cutoff, unit)} y los bordes mezclados con ese fondo. La máxima no cambia.
-            </p>
+            <>
+              <NumberField
+                id="m-bg-cutoff"
+                label="Es fondo lo que marca bajo"
+                value={toUnit(backgroundCutoff(doc, profile.value), unit)}
+                decimals={1}
+                suffix={UNIT_SYMBOL[unit]}
+                onCommit={(v) => setBackgroundCutoff(doc.id, fromUnit(v, unit))}
+                hint="El programa propone el corte entre el cielo y el objeto. Súbelo si queda cielo dentro de las áreas (cielo nublado o cerca del horizonte); bájalo si deja fuera partes frías del objeto."
+              />
+              <p class="note">
+                En líneas y áreas quedan fuera ese fondo y los bordes mezclados con él. La máxima no cambia.{' '}
+                {doc.backgroundCutoff !== null && (
+                  <button class="link" type="button" onClick={() => setBackgroundCutoff(doc.id, null)}>
+                    Volver al umbral automático ({formatTemp(profile.value.cutoff, unit)})
+                  </button>
+                )}
+              </p>
+            </>
           )}
         </div>
       )}

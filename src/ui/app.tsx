@@ -424,9 +424,13 @@ function ComparePane() {
   );
 }
 
+/** true si el foco está en un control que usa el teclado para sí (escribir, mover un deslizador, elegir de una lista). */
 function isTyping(target: EventTarget | null): boolean {
   const el = target as HTMLElement | null;
-  return !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable);
+  if (!el) return false;
+  // Una casilla recién marcada conserva el foco, pero no escribe: los atajos deben seguir funcionando.
+  if (el.tagName === 'INPUT') return !['checkbox', 'button', 'file'].includes((el as HTMLInputElement).type);
+  return el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable;
 }
 
 export function App() {

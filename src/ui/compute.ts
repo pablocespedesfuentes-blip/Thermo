@@ -68,9 +68,14 @@ export function excludesBackground(doc: Pick<ImageDoc, 'ignoreBackground'>, prof
   return doc.ignoreBackground ?? profile.sky;
 }
 
+/** Temperatura bajo la cual un píxel de la imagen cuenta como fondo: la que fijó el usuario o la automática. */
+export function backgroundCutoff(doc: Pick<ImageDoc, 'backgroundCutoff'>, profile: ObjectProfile): number {
+  return doc.backgroundCutoff ?? profile.cutoff;
+}
+
 /** Máscara que deja el fondo fuera de las áreas, o null si la imagen no la usa o no tiene un fondo separado. */
-export function backgroundMask(doc: ImageDoc, base: Float32Array, profile: ObjectProfile | null = objectProfile(base)): Uint8Array | null {
-  return profile && excludesBackground(doc, profile) ? maskFor(base, doc.width, doc.height, profile.cutoff) : null;
+export function backgroundMask(doc: ImageDoc, base: Float32Array, profile: ObjectProfile | null = objectProfile(base, doc.width, doc.height)): Uint8Array | null {
+  return profile && excludesBackground(doc, profile) ? maskFor(base, doc.width, doc.height, backgroundCutoff(doc, profile)) : null;
 }
 
 /**

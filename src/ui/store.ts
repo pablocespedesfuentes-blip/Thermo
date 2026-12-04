@@ -61,6 +61,8 @@ export interface ImageDoc {
   notes: string;
   /** Las líneas y áreas no cuentan el fondo frío. null = automático: solo si la imagen tiene cielo. */
   ignoreBackground: boolean | null;
+  /** Temperatura bajo la cual un píxel es fondo (°C). null = el umbral que encuentra el programa. */
+  backgroundCutoff: number | null;
   /** Carga del circuito durante la inspección, en % de la nominal; null si no se informó. */
   loadPercent: number | null;
   /** Foto visible asociada. */
@@ -276,7 +278,11 @@ const withEmissivity = computed<((e: number) => Float32Array) | null>(() => {
 });
 
 /** Separación entre objeto y fondo de la imagen actual. */
-export const profile = computed<ObjectProfile | null>(() => (temps.value ? objectProfile(temps.value) : null));
+export const profile = computed<ObjectProfile | null>(() => {
+  const t = temps.value;
+  const f = frame.value;
+  return t && f ? objectProfile(t, f.width, f.height) : t ? objectProfile(t) : null;
+});
 
 /** Escala de color en uso (°C). */
 export const range = computed<{ min: number; max: number }>(() => rangeFor(temps.value, display.value));
@@ -284,6 +290,7 @@ export const range = computed<{ min: number; max: number }>(() => rangeFor(temps
 export const paletteLut = computed(() => buildPaletteLut(paletteById(display.value.paletteId), display.value.invert));
 
 const ignoreBackground = computed(() => currentDoc.value?.ignoreBackground ?? null);
+const manualCutoff = computed(() => currentDoc.value?.backgroundCutoff ?? null);
 const measurementList = computed(() => currentDoc.value?.measurements ?? null);
 
 export const results = computed<MeasurementResult[]>(() => {
@@ -293,7 +300,7 @@ export const results = computed<MeasurementResult[]>(() => {
   const doc = currentDoc.peek();
   if (!doc || !base || !cache || !list) return [];
   const p = profile.value;
-  const mask = p && excludesBackground({ ignoreBackground: ignoreBackground.value }, p) ? maskFor(base, doc.width, doc.height, p.cutoff) : null;
+  const mask = p && excludesBackground({ ignoreBackground: ignoreBackground.value }, p) ? maskFor(base, doc.width, doc.height, manualCutoff.value ?? p.cutoff) : null;
   return computeResults(doc, base, cache, mask);
 });
 

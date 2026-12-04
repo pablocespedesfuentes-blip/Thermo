@@ -7,7 +7,7 @@ import { solveEmissivity, type MeasureParams } from '../core/radiometry';
 import { autoRange, objectProfile, renderRgba } from '../core/render';
 import { buildPaletteLut, paletteById } from '../core/palettes';
 import { findHotspots, suggestHotspotThreshold } from '../core/analysis';
-import { pairKey, type Placement } from '../core/files';
+import { pairKey, pickVisible, type Placement } from '../core/files';
 import { shapeIndices, type Shape } from '../core/roi';
 import { cleanAnalysis, type SavedAnalysis } from '../export/project';
 import { computeTemps } from './compute';
@@ -87,7 +87,8 @@ export function startFrameLoader(): () => void {
 // ---------------------------------------------------------------------------------------------
 // Resumen y miniatura
 
-export function summarize(t: Float32Array): ImageSummary {
+/** Resumen de las temperaturas de una imagen. Con el ancho y el alto, la típica se toma del interior del objeto. */
+export function summarize(t: Float32Array, width?: number, height?: number): ImageSummary {
   let min = Infinity;
   let max = -Infinity;
   let sum = 0;
@@ -100,7 +101,7 @@ export function summarize(t: Float32Array): ImageSummary {
     sum += v;
     n++;
   }
-  const profile = objectProfile(t);
+  const profile = objectProfile(t, width, height);
   if (n === 0 || !profile) return { min: NaN, max: NaN, mean: NaN, objectMedian: NaN, excess: NaN };
   return { min, max, mean: sum / n, objectMedian: profile.median, excess: max - profile.median };
 }
@@ -199,13 +200,14 @@ function writeAutosaved(all: Autosaved, open: Set<string>): AutosaveState {
 function hasAnalysis(doc: ImageDoc): boolean {
   const p = doc.params;
   const edited = (Object.keys(p) as Array<keyof MeasureParams>).some((k) => Math.abs(p[k] - doc.stored[k]) > 1e-6);
-  return doc.measurements.length > 0 || doc.notes.trim() !== '' || edited || doc.reference.type !== 'none' || doc.loadPercent !== null || doc.ignoreBackground !== null || doc.fusion !== null;
+  return doc.measurements.length > 0 || doc.notes.trim() !== '' || edited || doc.reference.type !== 'none' || doc.loadPercent !== null || doc.ignoreBackground !== null || doc.backgroundCutoff !== null || doc.fusion !== null;
 }
 
 export function toSaved(doc: ImageDoc): SavedAnalysis {
   const saved: SavedAnalysis = { params: doc.params, measurements: doc.measurements, reference: doc.reference, notes: doc.notes };
   // Sin elección del usuario no se guarda nada: al volver a abrir, la exclusión del fondo sigue en automático.
   if (doc.ignoreBackground !== null) saved.ignoreBackground = doc.ignoreBackground;
+  if (doc.backgroundCutoff !== null) saved.backgroundCutoff = doc.backgroundCutoff;
   saved.loadPercent = doc.loadPercent;
   saved.fusion = doc.fusion;
   return saved;
@@ -303,6 +305,7 @@ function applySaved(doc: ImageDoc, saved: SavedAnalysis): ImageDoc {
     reference: saved.reference ?? doc.reference,
     notes: typeof saved.notes === 'string' ? saved.notes : doc.notes,
     ignoreBackground: typeof saved.ignoreBackground === 'boolean' ? saved.ignoreBackground : doc.ignoreBackground,
+    backgroundCutoff: typeof saved.backgroundCutoff === 'number' ? saved.backgroundCutoff : doc.backgroundCutoff,
     loadPercent: saved.loadPercent === undefined ? doc.loadPercent : saved.loadPercent,
     fusion: saved.fusion === undefined ? doc.fusion : saved.fusion,
   };
@@ -362,6 +365,7 @@ export async function addFiles(files: File[], hooks: AddFilesHooks = {}): Promis
             reference: { type: 'none' },
             notes: '',
             ignoreBackground: null,
+            backgroundCutoff: null,
             loadPercent: null,
             visibleId: null,
             fusion: null,
@@ -375,7 +379,7 @@ export async function addFiles(files: File[], hooks: AddFilesHooks = {}): Promis
             if (!pendingAnalyses.delete(file.name)) restored++;
           }
           const t = computeTemps(frame, doc.params, clamp);
-          doc.summary = summarize(t);
+          doc.summary = summarize(t, frame.width, frame.height);
           doc.thumb = makeThumb(t, frame.width, frame.height);
           newDocs.push(doc);
         } catch (err) {
@@ -405,17 +409,14 @@ export async function addFiles(files: File[], hooks: AddFilesHooks = {}): Promis
 
   batch(() => {
     const allVisibles = [...visibles.peek(), ...newVisibles];
+    const visibleNames = allVisibles.map((v) => v.name);
     // al abrir imágenes propias, la de ejemplo se retira
     const previous = newDocs.some((d) => !d.demo) ? images.peek().filter((d) => !d.demo) : images.peek();
     if (previous.length !== images.peek().length && currentDoc.peek()?.demo) currentId.value = null;
     const allDocs = [...previous, ...newDocs].map((doc) => {
       if (doc.visibleId) return doc;
-      const key = pairKey(doc.name);
-      if (!key) return doc;
-      // prefiere el gran angular: cubre todo el encuadre de la térmica; el zoom solo una parte
-      const matches = allVisibles.filter((v) => v.key === key);
-      const best = matches.find((v) => /_[VW][._]/i.test(v.name)) ?? matches[0];
-      return best ? { ...doc, visibleId: best.id } : doc;
+      const best = pickVisible(doc.name, visibleNames);
+      return best >= 0 ? { ...doc, visibleId: allVisibles[best].id } : doc;
     });
     visibles.value = allVisibles;
     images.value = allDocs;
@@ -655,7 +656,7 @@ export async function refreshSummary(id: string): Promise<void> {
     const frame = await ensureFrame(doc);
     const latest = images.peek().find((d) => d.id === id);
     if (!latest) return;
-    patchDoc(id, { summary: summarize(computeTemps(frame, latest.params, settings.peek().clampLow)) });
+    patchDoc(id, { summary: summarize(computeTemps(frame, latest.params, settings.peek().clampLow), frame.width, frame.height) });
   } catch {
     // el archivo ya no se puede leer: se conserva el resumen anterior
   }
@@ -685,6 +686,11 @@ export function setNotes(id: string, notes: string): void {
 
 export function setVisible(id: string, visibleId: string | null): void {
   patchDoc(id, { visibleId, fusion: null });
+}
+
+/** Fija la temperatura bajo la cual un píxel es fondo; null vuelve al umbral automático. */
+export function setBackgroundCutoff(id: string, backgroundCutoff: number | null): void {
+  patchDoc(id, { backgroundCutoff });
 }
 
 /** Fija si las áreas de una imagen dejan fuera el fondo (deja de decidirse sola). */
