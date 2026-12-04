@@ -1,0 +1,52 @@
+name: Pruebas
+
+on:
+  push:
+    branches: [main, thermo-dji-v2]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  pruebas:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Tipos
+        run: npm run typecheck
+
+      # Las imágenes de muestra de DJI no están en el repositorio: se bajan de su sitio y se guardan
+      # en caché. Con ellas, las pruebas comparan el cálculo de temperatura contra el Thermal SDK.
+      - name: Muestras de DJI (caché)
+        id: muestras
+        uses: actions/cache@v4
+        with:
+          path: .cache/dji-samples
+          key: dji-samples-${{ hashFiles('scripts/fetch-samples.mjs') }}
+
+      - name: Bajar las muestras de DJI
+        if: steps.muestras.outputs.cache-hit != 'true'
+        continue-on-error: true
+        run: npm run samples
+
+      - name: Avisar si faltan las muestras
+        run: |
+          if [ ! -f .cache/dji-samples/dataset/M3T/DJI_0001_R.JPG ]; then
+            echo "::warning::No se pudieron bajar las muestras de DJI: la verificación contra el SDK quedó omitida en esta corrida."
+          fi
+
+      - name: Pruebas unitarias
+        run: npm test
+
+      - name: Compilación
+        run: npm run build

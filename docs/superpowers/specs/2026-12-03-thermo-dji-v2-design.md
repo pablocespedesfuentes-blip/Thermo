@@ -67,3 +67,25 @@ Una revisión independiente del cambio encontró defectos que modificaron el dis
 - **Archivos exportados.** El texto que va dentro de XML (Excel, KML, Word) se limpia de caracteres que
   XML no admite. Una exportación que falla lo dice.
 
+## Ajustes tras probar con inspecciones reales
+
+Con 24 pares térmica + visible de un Mavic 3T (torres, postes y cadenas de aisladores contra el cielo):
+
+- **El cielo no termina en −20 °C.** Satura cerca de −41 °C arriba y sube hasta −10 o −5 °C hacia el
+  horizonte; además, los bordes de las estructuras delgadas son píxeles mezclados que caen en cualquier
+  valor intermedio. Con el corte fijo en −20 °C la «temperatura típica» salía negativa. Ahora el corte se
+  busca en el valle del histograma entre esa cola fría y el objeto (Otsu sobre lo que queda sobre −20 °C,
+  llevado al mínimo entre las dos poblaciones), solo si están separadas por al menos 10 °C, y nunca sobre
+  0 °C. En las 24 imágenes quedó entre −7,5 y 0 °C, y la típica entre 2,7 y 16,5 °C.
+- **Umbral editable.** Hacia el horizonte el cielo se acerca a la temperatura del aire y no se distingue
+  del suelo por temperatura: ninguna regla automática acierta siempre, así que el umbral se muestra y se
+  puede cambiar por imagen.
+- **Temperatura típica** = mediana del interior del objeto (píxeles que no tocan al fondo).
+- **Emparejamiento.** El nombre de la visible trae a veces un segundo más que el de la térmica: se
+  empareja por número de secuencia y hora a no más de 3 s.
+- **Fusión.** El desfase entre las dos cámaras, medido por correlación de bordes, es constante: con la
+  foto de 48 MP, escala ×0,95 y la térmica centrada 9,5 px a la izquierda y 4 px abajo del centro de la
+  foto; con la de 12 MP, ×0,87, 9,3 px a la derecha y 1,5 px abajo.
+- **Archivos regrabados por DJI Thermal Analysis Tool.** Traen un segundo bloque EXIF y pierden el XMP
+  (altura de vuelo, gimbal). El modelo, la fecha, la focal y el GPS se leen del primer bloque.
+

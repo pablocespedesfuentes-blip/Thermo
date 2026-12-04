@@ -18,9 +18,10 @@ llega recomprimida y pierde los datos de temperatura, aunque se vea igual.
 - **Áreas sin cielo.** En una línea vista contra el cielo, un rectángulo sobre los aisladores contiene
   sobre todo cielo. El promedio, la mínima y la dispersión de cada área se calculan solo sobre el objeto,
   sin el fondo ni los píxeles de borde, que son mezcla de ambos. La máxima no cambia. Se activa sola
-  únicamente cuando hay cielo (una parte del cuadro bajo −20 °C, el límite de medición de la cámara); en
-  otras escenas con un fondo frío separado queda como opción, desactivada, y siempre se muestra el umbral
-  que se está usando.
+  únicamente cuando hay cielo (una parte del cuadro bajo −20 °C, el límite de medición de la cámara). El
+  corte entre cielo y objeto se busca en cada imagen, porque el cielo sube varios grados hacia el
+  horizonte; se muestra siempre y se puede cambiar a mano. En otras escenas con un fondo frío separado
+  queda como opción, desactivada.
 - **Revisión rápida del lote.** Cada imagen muestra su «exceso»: cuánto supera el punto más caliente a
   la temperatura típica del objeto. Se ordena y filtra por ese valor, y un botón marca las zonas calientes
   de todas las imágenes.
@@ -31,8 +32,9 @@ llega recomprimida y pierde los datos de temperatura, aunque se vea igual.
 - **Criterio de severidad propio.** Umbrales y acciones de la empresa, además de los incluidos.
 - **Emisividad desde una temperatura conocida.** Si se conoce la temperatura real de un punto (medida
   con contacto, por ejemplo), calcula la emisividad con que la medición marca ese valor.
-- **Fusión con la foto visible.** La termografía se superpone a la foto, completa o solo en lo caliente,
-  con alineación manual.
+- **Fusión con la foto visible.** La termografía se superpone a la foto, completa o solo en lo caliente.
+  En el Mavic 3T parte alineada con una calibración medida entre sus dos cámaras (fotos de 48 MP y de
+  12 MP); el ajuste fino sigue siendo manual.
 - **Guardado automático.** El análisis queda guardado en el navegador y vuelve al abrir las mismas
   imágenes. Si el navegador no deja guardar o se queda sin espacio, lo avisa; el proyecto (JSON) sigue
   siendo la forma de llevar el análisis a otro computador.
@@ -65,7 +67,8 @@ llega recomprimida y pierde los datos de temperatura, aunque se vea igual.
 
 **Lote**
 
-- Abre carpetas completas; empareja cada térmica con su foto visible por nombre de archivo.
+- Abre carpetas completas; empareja cada térmica con su foto visible por número de secuencia y hora del
+  nombre (el dron las graba con hasta un segundo de diferencia).
 - Tabla con máxima, temperatura típica, exceso, parámetros y mediciones de cada imagen; filtro y orden.
 - Aplica los parámetros de una imagen a las demás y detecta zonas calientes en todas a la vez.
 
@@ -99,12 +102,16 @@ Límites de esa verificación:
 - Las huellas corresponden al SDK v1.8. El proyecto dji-thermal-measurement, que declara equivalencia con
   el SDK v1.9, recorta las temperaturas bajo −20 °C. Ese recorte viene desactivado y se activa en
   Ajustes; sin él, en zonas muy frías (el cielo) se muestran valores más bajos que en DTAT 3.
-- No hay imágenes de muestra con cielo frío de fondo ni con posición GPS. La exclusión del cielo, la
-  fusión con la foto visible y la exportación a Google Earth están probadas con imágenes sintéticas y con
-  las muestras disponibles, no con una inspección real de líneas.
-- La alineación de la fusión parte de una estimación con las focales de las dos cámaras y se ajusta a
-  mano; no corrige la distorsión de los lentes.
-- Conviene comparar algunas lecturas de tus propias imágenes contra DTAT 3.
+- Las muestras de DJI no traen cielo frío de fondo ni posición GPS. La exclusión del cielo, el
+  emparejamiento, la fusión y la exportación a Google Earth se ajustaron y revisaron con 24 pares reales
+  de un Mavic 3T (líneas eléctricas contra el cielo), que no están en el repositorio; las pruebas
+  automáticas usan escenas sintéticas modeladas en ellos.
+- La calibración de la fusión viene de un solo dron: entre pares varía ±2 px y puede cambiar algo de una
+  unidad a otra. No corrige la distorsión de los lentes.
+- Dos de esas 24 imágenes están en modo de baja ganancia. Ninguna muestra del SDK cubre ese modo: se
+  calcula con el mismo procedimiento, pero sin una huella contra la cual compararlo.
+- Las lecturas no se han comparado directamente con DJI Thermal Analysis Tool 3 sobre las mismas
+  imágenes. Conviene hacerlo con algunas.
 
 ## Desarrollo
 
@@ -117,6 +124,13 @@ npm run e2e       # maneja la aplicación compilada en un navegador real
 ```
 
 Sin `npm run samples`, las pruebas que usan imágenes reales se omiten.
+
+Cada subida a GitHub corre los tipos, las pruebas y la compilación (`.github/workflows/pruebas.yml`).
+
+Para trabajar con Claude Code, el repositorio trae su guía (`CLAUDE.md`), dos hooks
+(`.claude/settings.json`: revisión de tipos después de cada edición y bloqueo de ediciones a
+`release/*.html` y a `tests/fixtures/oracle.json`) y dos servidores MCP (`.mcp.json`: Playwright, para
+manejar la aplicación en un navegador, y context7, para consultar documentación de las bibliotecas).
 
 ```
 src/core/     lectura del R-JPEG, modelo radiométrico, paletas, mediciones, análisis
