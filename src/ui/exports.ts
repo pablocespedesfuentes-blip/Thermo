@@ -8,7 +8,7 @@ import { baseName, saveFile, type SaveOutcome } from '../export/save';
 import { encodeFloatTiff } from '../export/tiff';
 import { buildXlsx } from '../export/xlsx';
 import { ensureFrame, queueAnalyses, toSaved } from './actions';
-import { analyzeImage, issueText, needsConditions, worstSeverity, type WorstFinding } from './compute';
+import { analyzeImage, groupOf, issueText, needsConditions, referenceIds, worstSeverity, type WorstFinding } from './compute';
 import {
   compare,
   currentDoc,
@@ -20,6 +20,7 @@ import {
   notify,
   paletteLut,
   range,
+  refIds,
   results,
   settings,
   temps,
@@ -84,7 +85,7 @@ async function exportAnnotatedPngRun(): Promise<void> {
       value: r.value,
       delta: deltaMap.get(r.m.id)?.delta,
       severity: deltaMap.get(r.m.id)?.classification.severity,
-      isReference: doc.reference.type === 'measurement' && doc.reference.id === r.m.id,
+      isReference: refIds.peek().has(r.m.id),
     })),
     unit: settings.peek().unit,
     scale: doc.width >= 1000 ? 1.5 : 3,
@@ -126,10 +127,11 @@ async function measurementRows(docs: ImageDoc[]): Promise<CsvCell[][]> {
   for (const doc of docs) {
     if (doc.measurements.length === 0) continue;
     const { results: list, deltas: deltaMap, sensitivities: ranges, issues: issueMap } = analyzeImage(doc, await ensureFrame(doc), s);
+    const refs = referenceIds(doc, list);
     for (const r of list) {
       const d = deltaMap.get(r.m.id);
       const range = ranges.get(r.m.id);
-      const isRef = doc.reference.type === 'measurement' && doc.reference.id === r.m.id;
+      const isRef = refs.has(r.m.id);
       rows.push([
         doc.name,
         doc.meta.dateTime ?? '',
@@ -145,6 +147,7 @@ async function measurementRows(docs: ImageDoc[]): Promise<CsvCell[][]> {
         d && d.corrected !== null ? round(deltaToUnit(d.corrected, s.unit)) : null,
         isRef ? 'Referencia' : (d?.classification.label ?? ''),
         isRef ? '' : (d?.classification.action ?? ''),
+        doc.reference.type === 'coolest' ? (groupOf(r.m, r.value) ?? 'Fuera') : '',
         range ? temp(range.low) : null,
         range ? temp(range.high) : null,
         issueMap.has(r.m.id) ? issueText(issueMap.get(r.m.id)!) : '',
@@ -170,6 +173,7 @@ const measurementHeader = (unit: string) => [
   `Diferencia a plena carga (${unit})`,
   'Evaluación',
   'Acción',
+  'Grupo de comparación',
   `Lectura mínima si los parámetros varían (${unit})`,
   `Lectura máxima si los parámetros varían (${unit})`,
   'Advertencia',
@@ -266,7 +270,7 @@ async function exportWorkbookRun(ids?: string[]): Promise<void> {
   try {
     const book = buildXlsx([
       { name: 'Resumen', rows: [summaryHeader(unit), ...(await summaryRows(docs))], widths: [36, 18, 12, 12, 16, 18, 11, 12, 12, 16, 13, 10, 11, 18, 22, 22, 12, 12, 40] },
-      { name: 'Mediciones', rows: [measurementHeader(unit), ...(await measurementRows(docs))], widths: [36, 18, 10, 12, 12, 12, 12, 13, 9, 11, 14, 22, 22, 34, 24, 24, 50, 30] },
+      { name: 'Mediciones', rows: [measurementHeader(unit), ...(await measurementRows(docs))], widths: [36, 18, 10, 12, 12, 12, 12, 13, 9, 11, 14, 22, 22, 34, 12, 24, 24, 50, 30] },
     ]);
     report(await saveFile(`thermo_lote_${timestamp()}.xlsx`, book, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'), 'Libro Excel');
   } finally {

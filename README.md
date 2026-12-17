@@ -31,6 +31,10 @@ llega recomprimida y pierde los datos de temperatura, aunque se vea igual.
   cada parámetro por separado. No incluye la exactitud propia de la cámara.
 - **Aviso de objeto no resuelto.** Si el punto medido cae sobre algo de menos de 4 píxeles de ancho, o en
   un borde, el programa lo advierte: ese píxel mezcla temperaturas y la lectura queda corta.
+- **Comparación entre fases.** Con «La más fría de las mediciones» como referencia, basta marcar la misma
+  pieza en cada fase: cada medición se compara con la más fría de su grupo y se clasifica. Los grupos A, B
+  y C sirven para comparar por separado piezas distintas (aisladores con aisladores, conectores con
+  conectores). Una medición puesta sobre el cielo queda fuera sin tener que indicarlo.
 - **Revisión rápida del lote.** Cada imagen muestra su «exceso»: cuánto supera el punto más caliente a
   la temperatura típica del objeto. Se ordena y filtra por ese valor, y un botón marca las zonas calientes
   de todas las imágenes.
@@ -43,7 +47,8 @@ llega recomprimida y pierde los datos de temperatura, aunque se vea igual.
   con contacto, por ejemplo), calcula la emisividad con que la medición marca ese valor.
 - **Fusión con la foto visible.** La termografía se superpone a la foto, completa o solo en lo caliente.
   En el Mavic 3T parte alineada con una calibración medida entre sus dos cámaras (fotos de 48 MP y de
-  12 MP); el ajuste fino sigue siendo manual.
+  12 MP). «Alinear automáticamente» afina cada imagen buscando dónde calzan los contornos de la foto y
+  los de la termografía, en posición y escala; el ajuste a mano sigue disponible.
 - **Guardado automático.** El análisis queda guardado en el navegador y vuelve al abrir las mismas
   imágenes. Si el navegador no deja guardar o se queda sin espacio, lo avisa; el proyecto (JSON) sigue
   siendo la forma de llevar el análisis a otro computador.
@@ -117,6 +122,10 @@ Límites de esa verificación:
   automáticas usan escenas sintéticas modeladas en ellos.
 - La calibración de la fusión viene de un solo dron: entre pares varía ±2 px y puede cambiar algo de una
   unidad a otra. No corrige la distorsión de los lentes.
+- La alineación automática se probó con esos 24 pares: los alineó todos (coincidencia de contornos entre
+  35 % y 70 %) y rechazó 8 combinaciones de foto y termografía que no correspondían (entre 7 % y 19 %).
+  El umbral de aceptación, 25 %, sale de esos números. Busca hasta 64 px y ±20 % de escala alrededor de la
+  posición estimada; en una escena con pocos contornos puede no encontrar calce.
 - Dos de esas 24 imágenes están en modo de baja ganancia. Ninguna muestra del SDK cubre ese modo: se
   calcula con el mismo procedimiento, pero sin una huella contra la cual compararlo.
 - Las lecturas no se han comparado directamente con DJI Thermal Analysis Tool 3 sobre las mismas

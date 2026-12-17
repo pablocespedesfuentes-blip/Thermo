@@ -146,6 +146,19 @@ describe('proyecto guardado', () => {
     expect('ignoreBackground' in parsed.images['a.jpg']).toBe(false);
   });
 
+  it('conserva la comparación entre fases y el grupo de cada medición', () => {
+    const saved = cleanAnalysis({
+      reference: { type: 'coolest' },
+      measurements: [
+        { id: 'a', label: 'P1', shape: { type: 'spot', x: 1, y: 2, radius: 0 }, group: 'B' },
+        { id: 'b', label: 'P2', shape: { type: 'spot', x: 3, y: 4, radius: 0 }, group: null },
+        { id: 'c', label: 'P3', shape: { type: 'spot', x: 5, y: 6, radius: 0 }, group: 'Z' },
+      ],
+    });
+    expect(saved.reference).toEqual({ type: 'coolest' });
+    expect(saved.measurements!.map((m) => m.group)).toEqual(['B', null, undefined]);
+  });
+
   it('cleanAnalysis tolera cualquier cosa guardada en el navegador', () => {
     expect(cleanAnalysis(null)).toEqual({});
     expect(cleanAnalysis('texto')).toEqual({});

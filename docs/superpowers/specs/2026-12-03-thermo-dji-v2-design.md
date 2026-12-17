@@ -112,3 +112,24 @@ entre 8 y 23 m. En una de ellas, cambiar la temperatura reflejada/aire de 25 a 0
   también para un conector caliente sobre un equipo. En las 24 imágenes reales advierte 2 de 68 zonas
   calientes detectadas automáticamente, y los píxeles mezclados de una torre de celosía.
 
+## Comparación entre fases y alineación automática
+
+- **Referencia «la más fría de cada grupo»** (`{ type: 'coolest' }`). Cada medición pertenece a un grupo
+  de componentes similares (A si no se indica; B, C; o fuera). En cada grupo con al menos dos mediciones,
+  la más fría hace de referencia y las demás se clasifican contra ella con el criterio de componentes
+  similares. Una medición sin grupo elegido que marca −20 °C o menos está sobre el cielo y queda fuera,
+  porque si no sería siempre la más fría. `referenceIds` entrega las que hacen de referencia, para la
+  tabla, la imagen, el informe y las exportaciones.
+- **Alineación automática** (`src/core/register.ts`, `src/ui/align.ts`). Se comparan mapas de bordes
+  (magnitud del gradiente, recortada en su percentil 99,5): las dos cámaras ven brillos distintos, pero los
+  contornos están en el mismo lugar. Tres pasos: a un cuarto de resolución, 19 escalas de 0,80 a 1,16 y
+  desplazamientos de hasta 64 px; a media resolución, ±2 % de escala y ±8 px; a resolución completa,
+  ±0,5 % y ±2 px. Siempre parte de la estimación de las cámaras, no de un ajuste manual: partiendo de una
+  posición movida a mano no llegaba al calce y aceptaba uno malo.
+- **Umbral.** Con los 24 pares reales, el calce correcto da entre 35 % y 70 % de coincidencia; una foto
+  que no corresponde, entre 7 % y 19 %. Se acepta desde 25 %.
+- **Validación.** Los resultados coinciden con el registro hecho fuera del programa (mediana: escala
+  ×0,945 contra ×0,95; 9,4 px contra 9,5 px). En la prueba de punta a punta la foto es la misma escena en
+  gris, al doble de tamaño y corrida; el margen se rellena con la escena reflejada porque un marco liso
+  mete un borde falso justo en el límite de la termografía y sesga la escala.
+

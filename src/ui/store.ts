@@ -19,6 +19,7 @@ import {
   excludesBackground,
   maskFor,
   rangeFor,
+  referenceIds,
   type DeltaResult,
   type MeasurementResult,
 } from './compute';
@@ -32,12 +33,23 @@ export interface Measurement {
   /** Emisividad propia de esta medición; si falta se usa la de la imagen. */
   emissivity?: number;
   note?: string;
+  /**
+   * Grupo de componentes similares al que pertenece, para compararlos entre sí (las tres fases de una
+   * misma pieza). Sin valor = grupo A. null = queda fuera de la comparación.
+   */
+  group?: Group | null;
 }
+
+/** Grupos de comparación entre componentes similares. */
+export type Group = 'A' | 'B' | 'C';
+export const GROUPS: Group[] = ['A', 'B', 'C'];
 
 /** Contra qué se calcula la diferencia de temperatura (ΔT). */
 export type Reference =
   | { type: 'none' }
   | { type: 'measurement'; id: string }
+  /** Cada medición contra la más fría de su grupo: la comparación entre fases. */
+  | { type: 'coolest' }
   /** La temperatura del aire o reflejada ingresada en los parámetros. */
   | { type: 'ambient' }
   | { type: 'manual'; value: number };
@@ -323,6 +335,12 @@ export const results = computed<MeasurementResult[]>(() => {
 export const deltas = computed<Map<string, DeltaResult>>(() => {
   const doc = currentDoc.value;
   return doc ? computeDeltas(doc, results.value, settings.value) : new Map();
+});
+
+/** Mediciones que hacen de referencia en la imagen actual: la elegida, o la más fría de cada grupo. */
+export const refIds = computed<Set<string>>(() => {
+  const doc = currentDoc.value;
+  return doc ? referenceIds(doc, results.value) : new Set();
 });
 
 /** Rango de cada lectura de la imagen actual si sus parámetros están algo errados. */

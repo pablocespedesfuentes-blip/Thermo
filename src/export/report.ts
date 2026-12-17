@@ -4,7 +4,7 @@ import { buildPaletteLut, paletteById } from '../core/palettes';
 import { DEFAULT_TOLERANCE, FACTORY_PARAMS, type PixelIssue, type ReadingSensitivity } from '../core/uncertainty';
 import { formatDelta, formatNumber, formatTemp, toUnit, UNIT_SYMBOL, type TempUnit } from '../core/units';
 import { ensureFrame, summarize } from '../ui/actions';
-import { analyzeImage, criterionFor, issueText, needsConditions, rangeFor, referenceValue, worstSeverity, type DeltaResult, type MeasurementResult } from '../ui/compute';
+import { analyzeImage, criterionFor, groupOf, issueText, needsConditions, rangeFor, referenceIds, referenceValue, worstSeverity, type DeltaResult, type MeasurementResult } from '../ui/compute';
 import { SEVERITY_COLORS } from '../ui/overlay';
 import type { AppSettings, DisplaySettings, ImageDoc, ImageSummary, VisibleDoc } from '../ui/store';
 import { canvasBytes, renderAnnotated } from './annotate';
@@ -72,6 +72,7 @@ export async function collectReport(inputs: ReportInputs): Promise<ReportData> {
     const doc = docs[i];
     const frame = await ensureFrame(doc);
     const { temps, results, deltas, sensitivities, issues } = analyzeImage(doc, frame, settings);
+    const refs = referenceIds(doc, results);
     const canvas = renderAnnotated({
       temps,
       width: doc.width,
@@ -85,7 +86,7 @@ export async function collectReport(inputs: ReportInputs): Promise<ReportData> {
         value: r.value,
         delta: deltas.get(r.m.id)?.delta,
         severity: deltas.get(r.m.id)?.classification.severity,
-        isReference: doc.reference.type === 'measurement' && doc.reference.id === r.m.id,
+        isReference: refs.has(r.m.id),
       })),
       unit: settings.unit,
       scale: doc.width >= 1000 ? 1 : 2,
@@ -159,9 +160,10 @@ interface MeasurementRow {
 }
 
 function measurementRows(img: ReportImage, unit: TempUnit): MeasurementRow[] {
+  const refs = referenceIds(img.doc, img.results);
   return img.results.map((r) => {
     const d = img.deltas.get(r.m.id);
-    const isRef = img.doc.reference.type === 'measurement' && img.doc.reference.id === r.m.id;
+    const isRef = refs.has(r.m.id);
     const area = r.m.shape.type !== 'spot';
     const range = img.sensitivities.get(r.m.id);
     const span = range && Number.isFinite(range.low) && Number.isFinite(range.high) ? ` (${formatNumber(toUnit(range.low, unit), 1)} a ${formatNumber(toUnit(range.high, unit), 1)})` : '';
@@ -206,26 +208,39 @@ export function cautionTexts(img: ReportImage, unit: TempUnit): string[] {
   return out;
 }
 
-function referenceText(img: ReportImage, settings: AppSettings): string | null {
-  const ref = img.doc.reference;
-  if (ref.type === 'none' || !Number.isFinite(img.referenceValue)) return null;
-  const what =
-    ref.type === 'measurement'
-      ? `la medición ${img.results.find((r) => r.m.id === ref.id)?.m.label ?? ''}`
-      : ref.type === 'ambient'
-        ? 'la temperatura ambiente ingresada'
-        : 'un valor ingresado manualmente';
+/** Frase sobre la carga del circuito durante la inspección, para acompañar las diferencias. */
+function loadText(img: ReportImage, settings: AppSettings): string {
   const percent = img.doc.loadPercent;
   const state = loadCorrectionState(percent);
-  const load =
+  return (
     percent === null || state === 'none'
       ? ''
       : state === 'applied'
         ? ` Inspección con el circuito al ${formatNumber(percent, 0)} % de su carga nominal: la evaluación usa la diferencia estimada a plena carga (exponente ${formatNumber(settings.loadExponent, 1)}).`
         : state === 'too-low'
           ? ` Inspección con el circuito al ${formatNumber(percent, 0)} % de su carga nominal: con menos de ${LOAD_MIN} % no se estima la diferencia a plena carga, y la severidad puede estar subestimada.`
-          : ` Inspección con el circuito al ${formatNumber(percent, 0)} % de su carga nominal.`;
-  return `Diferencias calculadas respecto de ${what} (${formatTemp(img.referenceValue, settings.unit)}). Criterio: ${criterionFor(ref, settings).name}.${load}`;
+          : ` Inspección con el circuito al ${formatNumber(percent, 0)} % de su carga nominal.`
+  );
+}
+
+function referenceText(img: ReportImage, settings: AppSettings): string | null {
+  const ref = img.doc.reference;
+  if (ref.type === 'none') return null;
+  if (ref.type === 'coolest') {
+    // Comparación entre fases: una referencia por grupo de componentes similares.
+    const refs = referenceIds(img.doc, img.results);
+    const named = img.results.filter((r) => refs.has(r.m.id)).map((r) => `${refs.size > 1 ? `grupo ${groupOf(r.m, r.value)}, ` : ''}${r.m.label} (${formatTemp(r.value, settings.unit)})`);
+    if (named.length === 0) return null;
+    return `Cada medición se compara con la más fría de su grupo de componentes similares: ${named.join('; ')}. Criterio: ${criterionFor(ref, settings).name}.${loadText(img, settings)}`;
+  }
+  if (!Number.isFinite(img.referenceValue)) return null;
+  const what =
+    ref.type === 'measurement'
+      ? `la medición ${img.results.find((r) => r.m.id === ref.id)?.m.label ?? ''}`
+      : ref.type === 'ambient'
+        ? 'la temperatura ambiente ingresada'
+        : 'un valor ingresado manualmente';
+  return `Diferencias calculadas respecto de ${what} (${formatTemp(img.referenceValue, settings.unit)}). Criterio: ${criterionFor(ref, settings).name}.${loadText(img, settings)}`;
 }
 
 function summaryRows(data: ReportData): MeasurementRow[] {

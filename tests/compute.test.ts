@@ -13,8 +13,10 @@ import {
   computeResults,
   criterionFor,
   excludesBackground,
+  groupOf,
   issueText,
   needsConditions,
+  referenceIds,
   worstSeverity,
   type MeasurementResult,
 } from '../src/ui/compute';
@@ -219,6 +221,81 @@ describe('ΔT, carga y severidad', () => {
     expect(worst.corrected).toBeCloseTo(18.8, 9);
     expect(worst.label).toBe('Discrepancia mayor');
     expect(worstSeverity(new Map())).toEqual({ severity: 0, delta: NaN, corrected: null, label: '' });
+  });
+});
+
+describe('comparación entre fases: cada medición contra la más fría de su grupo', () => {
+  const phases = [result('r', 30), result('s', 34.7), result('t', 31.5)];
+  const doc = (list: MeasurementResult[], patch: Partial<ImageDoc> = {}) => docWith({ measurements: list.map((r) => r.m), reference: { type: 'coolest' }, ...patch });
+
+  it('la más fría hace de referencia y las otras dos se clasifican contra ella', () => {
+    const d = computeDeltas(doc(phases), phases, settings);
+    expect(d.has('r')).toBe(false);
+    expect(d.get('s')!.delta).toBeCloseTo(4.7, 9);
+    expect(d.get('s')!.classification.label).toBe('Deficiencia probable');
+    expect(d.get('t')!.delta).toBeCloseTo(1.5, 9);
+    expect(d.get('t')!.classification.label).toBe('Posible deficiencia');
+    expect([...referenceIds(doc(phases), phases)]).toEqual(['r']);
+  });
+
+  it('con dos grupos (aisladores y conectores), cada uno tiene su propia referencia', () => {
+    const list = [result('a1', 30), result('a2', 34.7), { ...result('b1', 52), m: { ...result('b1', 52).m, group: 'B' as const } }, { ...result('b2', 50), m: { ...result('b2', 50).m, group: 'B' as const } }];
+    const d = computeDeltas(doc(list), list, settings);
+    expect(d.get('a2')!.delta).toBeCloseTo(4.7, 9);
+    expect(d.get('b1')!.delta).toBeCloseTo(2, 9);
+    expect(d.has('a1')).toBe(false);
+    expect(d.has('b2')).toBe(false);
+    expect([...referenceIds(doc(list), list)].sort()).toEqual(['a1', 'b2']);
+  });
+
+  it('una medición dejada fuera (un punto sobre el cielo) ni se compara ni hace de referencia', () => {
+    const sky = { ...result('cielo', -40), m: { ...result('cielo', -40).m, group: null } };
+    const list = [...phases, sky];
+    const d = computeDeltas(doc(list), list, settings);
+    expect(d.has('cielo')).toBe(false);
+    expect(d.get('s')!.delta).toBeCloseTo(4.7, 9);
+    expect([...referenceIds(doc(list), list)]).toEqual(['r']);
+  });
+
+  it('un punto sobre el cielo (bajo el rango de la cámara) queda fuera por sí solo', () => {
+    const list = [...phases, result('cielo', -40.6)];
+    const d = computeDeltas(doc(list), list, settings);
+    expect(d.has('cielo')).toBe(false);
+    expect(d.get('s')!.delta).toBeCloseTo(4.7, 9);
+    expect([...referenceIds(doc(list), list)]).toEqual(['r']);
+    expect(groupOf(list[3].m, list[3].value)).toBeNull();
+  });
+
+  it('salvo que el usuario lo ponga en un grupo a propósito', () => {
+    const sky = { ...result('cielo', -40.6), m: { ...result('cielo', -40.6).m, group: 'A' as const } };
+    const list = [...phases, sky];
+    expect([...referenceIds(doc(list), list)]).toEqual(['cielo']);
+    expect(groupOf(sky.m, sky.value)).toBe('A');
+  });
+
+  it('un grupo con una sola medición no tiene con qué compararse', () => {
+    const list = [result('sola', 30)];
+    expect(computeDeltas(doc(list), list, settings).size).toBe(0);
+    expect(referenceIds(doc(list), list).size).toBe(0);
+  });
+
+  it('si dos empatan como la más fría, la primera es la referencia y la otra queda en cero', () => {
+    const list = [result('a', 30), result('b', 30), result('c', 33)];
+    const d = computeDeltas(doc(list), list, settings);
+    expect(d.has('a')).toBe(false);
+    expect(d.get('b')!.delta).toBe(0);
+    expect(d.get('b')!.classification.severity).toBe(0);
+  });
+
+  it('la corrección por carga se aplica igual', () => {
+    const d = computeDeltas(doc(phases, { loadPercent: 50 }), phases, settings);
+    expect(d.get('s')!.corrected).toBeCloseTo(18.8, 9);
+    expect(d.get('s')!.classification.label).toBe('Discrepancia mayor');
+  });
+
+  it('con otra referencia, las que hacen de referencia son las de siempre', () => {
+    expect([...referenceIds(docWith({ reference: { type: 'measurement', id: 's' } }), phases)]).toEqual(['s']);
+    expect(referenceIds(docWith({ reference: { type: 'ambient' } }), phases).size).toBe(0);
   });
 });
 

@@ -60,7 +60,50 @@ async function main() {
     g.fillRect(150, 120, 100, 180);
     return c.toDataURL('image/jpeg', 0.9).split(',')[1];
   });
-  fs.writeFileSync(visiblePaired, Buffer.from(jpegB64, 'base64'));
+  // La foto "visible" que acompaña a la térmica: la misma escena en gris, al doble de tamaño y corrida
+  // (70, 40) píxeles dentro de una foto de 1400×1120. Así la alineación automática tiene una respuesta
+  // conocida: escala 0,5 y esquina de la foto en (−35, −20).
+  const sample = fs.readFileSync(join(SAMPLES, 'M3T', 'DJI_0001_R.JPG'));
+  const rawParts = [];
+  for (let pos = 2; pos < sample.length && sample[pos] === 0xff && sample[pos + 1] !== 0xda; ) {
+    const length = sample.readUInt16BE(pos + 2);
+    if (sample[pos + 1] === 0xe3) rawParts.push(sample.subarray(pos + 4, pos + 2 + length));
+    pos += 2 + length;
+  }
+  const visibleB64 = await page.evaluate((b64) => {
+    const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+    const raw = new Uint16Array(bytes.buffer, 0, 640 * 512);
+    let min = Infinity;
+    let max = -Infinity;
+    for (const v of raw) { if (v < min) min = v; if (v > max) max = v; }
+    const small = document.createElement('canvas');
+    small.width = 640;
+    small.height = 512;
+    const sctx = small.getContext('2d');
+    const data = sctx.createImageData(640, 512);
+    for (let i = 0; i < raw.length; i++) {
+      const g = Math.round((255 * (raw[i] - min)) / (max - min));
+      data.data.set([g, g, g, 255], i * 4);
+    }
+    sctx.putImageData(data, 0, 0);
+    const c = document.createElement('canvas');
+    c.width = 1400;
+    c.height = 1120;
+    const g = c.getContext('2d');
+    // Una foto real cubre más que la termografía y no tiene marco: aquí el margen se rellena con la misma
+    // escena reflejada, para que no aparezca un borde artificial justo en el límite de la térmica.
+    for (const ix of [-1, 0, 1]) {
+      for (const iy of [-1, 0, 1]) {
+        g.save();
+        g.translate(70 + ix * 1280 + (ix ? 1280 : 0), 40 + iy * 1024 + (iy ? 1024 : 0));
+        g.scale(ix ? -1 : 1, iy ? -1 : 1);
+        g.drawImage(small, 0, 0, 1280, 1024);
+        g.restore();
+      }
+    }
+    return c.toDataURL('image/jpeg', 0.92).split(',')[1];
+  }, Buffer.concat(rawParts).toString('base64'));
+  fs.writeFileSync(visiblePaired, Buffer.from(visibleB64, 'base64'));
   const recompressed = join(INPUT, 'termica_recomprimida.jpg');
   fs.writeFileSync(recompressed, Buffer.from(jpegB64, 'base64'));
 
@@ -218,6 +261,23 @@ async function main() {
   await page.locator('label[for="m-own-eps"]').click();
   await page.waitForFunction(() => document.querySelector('.stats')?.textContent.includes('31,89'), null, { timeout: 5000 }).catch(() => {});
 
+  console.log('\n5c. Comparación entre fases');
+  await page.selectOption('#ref-select', 'coolest');
+  await page.waitForSelector('[data-testid="phases-note"]');
+  await page.waitForFunction(() => /REF/.test(document.querySelector('.mtable tbody tr')?.textContent ?? ''), null, { timeout: 5000 }).catch(() => {});
+  check('al comparar fases, la más fría (P1) hace de referencia y R1 queda a +4,7 °C', (await rowText('P1')).includes('REF') && (await rowText('R1')).includes('+4,7'), `${await rowText('P1')} | ${await rowText('R1')}`);
+  await page.locator('.mtable tbody tr').first().click();
+  await page.getByRole('radio', { name: 'Fuera' }).click();
+  await page.waitForFunction(() => !/REF/.test(document.querySelector('.mtable')?.textContent ?? ''), null, { timeout: 5000 }).catch(() => {});
+  check('una medición dejada fuera no se compara ni hace de referencia', !(await rowText('P1')).includes('REF') && !(await rowText('R1')).includes('+4,7'), `${await rowText('P1')} | ${await rowText('R1')}`);
+  await page.getByRole('radio', { name: 'B', exact: true }).click();
+  check('ni con otra en un grupo distinto: cada grupo necesita al menos dos', !(await page.locator('.mtable').innerText()).includes('REF'));
+  await page.getByRole('radio', { name: 'A', exact: true }).click();
+  // de vuelta a la referencia que usa el resto de la prueba
+  await page.getByRole('button', { name: 'Usar P1 como referencia' }).click();
+  await page.waitForFunction(() => /\+4,7/.test(document.querySelector('.mtable')?.textContent ?? ''), null, { timeout: 5000 }).catch(() => {});
+  check('se puede volver a una referencia fija', (await rowText('R1')).includes('+4,7'));
+
   // ------------------------------------------------------------------ 6. Puntos calientes y deshacer
   console.log('\n6. Detección y deshacer');
   await page.getByRole('button', { name: /Detectar/ }).click();
@@ -304,8 +364,12 @@ async function main() {
   await page.mouse.up();
   await page.waitForSelector('text=Volver a la alineación estimada');
   check('arrastrar en modo alinear mueve la foto y guarda la alineación', true);
-  await page.screenshot({ path: join(OUT, '04b-fusion.png') });
   await page.locator('label[for="fusion-align"]').click();
+  await page.click('#fusion-auto');
+  await page.waitForFunction(() => /alineada|No se encontró|No se pudo/.test(document.querySelector('.toast')?.textContent ?? ''), null, { timeout: 60000 });
+  const alignToast = (await page.locator('.toast').innerText()).replace(/\s+/g, ' ');
+  check('la alineación automática encuentra el calce entre la foto y la termografía', alignToast.includes('Foto alineada'), alignToast);
+  await page.screenshot({ path: join(OUT, '04b-fusion.png') });
   await page.locator('label[for="fusion-hot"]').click();
   await page.waitForSelector('#fusion-from');
   await page.screenshot({ path: join(OUT, '04c-fusion-solo-caliente.png') });
@@ -349,6 +413,10 @@ async function main() {
   const projectPath = await exportItem('Guardar proyecto');
   const project = JSON.parse(fs.readFileSync(projectPath, 'utf8'));
   const saved = project.images['DJI_20240315104205_0001_T.JPG'];
+  // En la foto de prueba, el centro de la termografía (320, 256) está en el píxel (710, 552) y la escala es 0,5.
+  const f = saved.fusion ?? { scale: NaN, dx: NaN, dy: NaN };
+  const centre = [(320 - f.dx) / f.scale, (256 - f.dy) / f.scale];
+  check('la alineación automática deja la foto donde corresponde (a menos de 2 px térmicos y 0,8 % de escala)', near(f.scale, 0.5, 0.004) && near(centre[0], 710, 4) && near(centre[1], 552, 4), `${JSON.stringify(saved.fusion)} → centro ${centre.map((v) => v.toFixed(1))}`);
   check('el proyecto guarda mediciones, referencia y parámetros', project.app === 'thermo' && saved.measurements.length === (await rows().count()) && saved.reference.type === 'measurement');
 
   // ------------------------------------------------------------------ 10. Informes

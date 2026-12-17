@@ -1,10 +1,10 @@
 import { CRITERIA, classifyDelta, criterionFromCustom, customCriterionProblem, loadCorrectedDelta, loadCorrectionState, type Classification, type Criterion } from '../core/analysis';
 import { applyFloor, type MeasureParams } from '../core/radiometry';
-import { autoRange, objectProfile, type ObjectProfile } from '../core/render';
+import { autoRange, objectProfile, SKY_LIMIT, type ObjectProfile } from '../core/render';
 import { temperaturesFor, type ThermalFrame } from '../core/rjpeg';
 import { hasFactoryParams, MIN_RESOLVED_WIDTH, pixelIssue, readingSensitivity, type PixelIssue, type ReadingSensitivity } from '../core/uncertainty';
 import { objectMask, objectStats, shapeIndices, shapeStats, type RoiStats } from '../core/roi';
-import type { AppSettings, DisplaySettings, ImageDoc, Measurement, Reference } from './store';
+import type { AppSettings, DisplaySettings, Group, ImageDoc, Measurement, Reference } from './store';
 
 /** Temperatura mínima que entrega el SDK reciente de DJI. */
 export const SDK_FLOOR = -20;
@@ -164,7 +164,44 @@ export function criterionFor(reference: Reference, settings: AppSettings): Crite
   return list.find((c) => c.id === id) ?? list.find((c) => c.basis === (ambient ? 'ambient' : 'similar')) ?? list[0];
 }
 
-/** Temperatura de referencia para ΔT, o NaN si no hay. */
+/**
+ * Grupo de comparación de una medición: el que eligió el usuario; si no eligió, A. null = fuera.
+ * Una medición sin grupo elegido que marca bajo el rango de la cámara está sobre el cielo: queda fuera
+ * por sí sola, porque de otro modo sería siempre «la más fría» y todo se compararía contra el cielo.
+ */
+export function groupOf(m: Measurement, value?: number): Group | null {
+  if (m.group !== undefined) return m.group;
+  return value !== undefined && value <= SKY_LIMIT ? null : 'A';
+}
+
+/**
+ * La medición más fría de cada grupo, que hace de referencia en la comparación entre fases.
+ * Un grupo necesita al menos dos mediciones con valor; si hay empate, la primera.
+ */
+function coolestByGroup(list: MeasurementResult[]): Map<Group, MeasurementResult> {
+  const members = new Map<Group, MeasurementResult[]>();
+  for (const r of list) {
+    const group = groupOf(r.m, r.value);
+    if (group === null || !Number.isFinite(r.value)) continue;
+    members.set(group, [...(members.get(group) ?? []), r]);
+  }
+  const out = new Map<Group, MeasurementResult>();
+  for (const [group, items] of members) {
+    if (items.length < 2) continue;
+    out.set(group, items.reduce((coolest, r) => (r.value < coolest.value ? r : coolest)));
+  }
+  return out;
+}
+
+/** Mediciones que hacen de referencia en la imagen: la elegida, o la más fría de cada grupo. */
+export function referenceIds(doc: Pick<ImageDoc, 'reference'>, list: MeasurementResult[]): Set<string> {
+  const ref = doc.reference;
+  if (ref.type === 'measurement') return new Set(list.some((r) => r.m.id === ref.id) ? [ref.id] : []);
+  if (ref.type === 'coolest') return new Set([...coolestByGroup(list).values()].map((r) => r.m.id));
+  return new Set();
+}
+
+/** Temperatura de referencia para ΔT, o NaN si no hay una sola (sin referencia, o una por grupo). */
 export function referenceValue(doc: ImageDoc, list: MeasurementResult[]): number {
   const ref = doc.reference;
   if (ref.type === 'manual') return ref.value;
@@ -177,12 +214,20 @@ export function referenceValue(doc: ImageDoc, list: MeasurementResult[]): number
 export function computeDeltas(doc: ImageDoc, list: MeasurementResult[], settings: AppSettings): Map<string, DeltaResult> {
   const out = new Map<string, DeltaResult>();
   if (doc.reference.type === 'none') return out;
-  const ref = referenceValue(doc, list);
-  if (!Number.isFinite(ref)) return out;
+  const single = referenceValue(doc, list);
+  const coolest = doc.reference.type === 'coolest' ? coolestByGroup(list) : null;
+  if (!coolest && !Number.isFinite(single)) return out;
   const criterion = criterionFor(doc.reference, settings);
   for (const r of list) {
     if (doc.reference.type === 'measurement' && doc.reference.id === r.m.id) continue;
     if (!Number.isFinite(r.value)) continue;
+    let ref = single;
+    if (coolest) {
+      const group = groupOf(r.m, r.value);
+      const reference = group === null ? undefined : coolest.get(group);
+      if (!reference || reference.m.id === r.m.id) continue;
+      ref = reference.value;
+    }
     const delta = r.value - ref;
     // Solo se estima a plena carga entre el 40 % y el 100 %: con menos no es confiable y con más no se rebaja lo medido.
     const corrected = loadCorrectionState(doc.loadPercent) === 'applied' ? loadCorrectedDelta(delta, doc.loadPercent, settings.loadExponent) : null;

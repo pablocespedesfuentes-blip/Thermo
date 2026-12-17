@@ -23,7 +23,9 @@ import {
 } from './actions';
 import { Histogram, Profile } from './charts';
 import { DEFAULT_TOLERANCE, type ReadingSensitivity } from '../core/uncertainty';
-import { backgroundCutoff, criterionFor, excludesBackground, issueText, needsConditions } from './compute';
+import { autoAlign, MIN_ALIGN_SCORE } from './align';
+import { placementFor } from './viewer';
+import { backgroundCutoff, criterionFor, excludesBackground, groupOf, issueText, needsConditions } from './compute';
 import { IconFlame, IconStar, IconTrash, IconWarning } from './icons';
 import { SEVERITY_COLORS } from './overlay';
 import type { MeasurementResult } from './compute';
@@ -41,6 +43,7 @@ import {
   panelTab,
   profile,
   range,
+  refIds,
   results,
   selectedId,
   sensitivities,
@@ -48,6 +51,7 @@ import {
   temps,
   updateDisplay,
   visibles,
+  GROUPS,
   type ImageDoc,
 } from './store';
 
@@ -274,6 +278,9 @@ function MeasurementsSection({ doc }: { doc: ImageDoc }) {
   const list = results.value;
   const deltaMap = deltas.value;
   const issueMap = issues.value;
+  const refs = refIds.value;
+  // Con más de un grupo de comparación en uso, cada referencia dice de qué grupo es.
+  const grouped = doc.reference.type === 'coolest' && list.some((r) => groupOf(r.m, r.value) !== 'A' && groupOf(r.m, r.value) !== null);
   const selected = list.find((r) => r.m.id === selectedId.value) ?? null;
   const refId = doc.reference.type === 'measurement' ? doc.reference.id : null;
 
@@ -354,7 +361,15 @@ function MeasurementsSection({ doc }: { doc: ImageDoc }) {
                     <td class="num strong">{r.stats ? formatNumber(toUnit(area ? r.stats.max : r.value, unit)) : '—'}</td>
                     <td class="num">{r.stats && area ? formatNumber(toUnit(r.stats.mean, unit)) : ''}</td>
                     <td class="num">{r.stats && area ? formatNumber(toUnit(r.stats.min, unit)) : ''}</td>
-                    <td class="num">{isRef ? <span class="ref-chip">REF</span> : d ? formatDelta(d.delta, unit).replace(` ${UNIT_SYMBOL[unit]}`, '') : ''}</td>
+                    <td class="num">
+                      {refs.has(r.m.id) ? (
+                        <span class="ref-chip">{grouped ? `REF ${groupOf(r.m, r.value)}` : 'REF'}</span>
+                      ) : d ? (
+                        formatDelta(d.delta, unit).replace(` ${UNIT_SYMBOL[unit]}`, '')
+                      ) : (
+                        ''
+                      )}
+                    </td>
                     <td class="row-actions">
                       <button
                         class={`icon-btn${isRef ? ' is-on' : ''}`}
@@ -523,6 +538,31 @@ function MeasurementsSection({ doc }: { doc: ImageDoc }) {
             )}
           </div>
           <KnownTemperature key={selected.m.id} result={selected} />
+          {doc.reference.type === 'coolest' && (
+            <div class="detail-row">
+              <span class="field-label" title="Las mediciones de un mismo grupo se comparan entre sí. Usa un grupo por tipo de pieza: las tres cadenas de aisladores en uno, los tres conectores en otro.">
+                Grupo de comparación
+              </span>
+              <div class="seg" role="radiogroup" aria-label="Grupo de comparación">
+                {[...GROUPS, null].map((g) => {
+                  const on = groupOf(selected.m, selected.value) === g;
+                  return (
+                    <button
+                      key={g ?? 'fuera'}
+                      type="button"
+                      role="radio"
+                      aria-checked={on}
+                      class={`chip${on ? ' is-on' : ''}`}
+                      title={g === null ? 'No se compara con las demás (por ejemplo, un punto sobre el cielo)' : `Se compara con las demás mediciones del grupo ${g}`}
+                      onClick={() => updateMeasurement(selected.m.id, { group: g })}
+                    >
+                      {g ?? 'Fuera'}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
           {selected.m.shape.type === 'spot' && (
             <div class="detail-row">
               <span class="field-label">Tamaño del punto</span>
@@ -681,6 +721,7 @@ function ReferenceSection({ doc }: { doc: ImageDoc }) {
   const onChange = (e: Event) => {
     const v = (e.currentTarget as HTMLSelectElement).value;
     if (v === 'none') setReference({ type: 'none' });
+    else if (v === 'coolest') setReference({ type: 'coolest' });
     else if (v === 'ambient') setReference({ type: 'ambient' });
     else if (v === 'manual') setReference({ type: 'manual', value: doc.params.reflected });
     else setReference({ type: 'measurement', id: v.slice(2) });
@@ -691,6 +732,7 @@ function ReferenceSection({ doc }: { doc: ImageDoc }) {
         <span class="field-label">Comparar contra</span>
         <select id="ref-select" class="select" value={value} onChange={onChange}>
           <option value="none">Sin referencia</option>
+          <option value="coolest">La más fría de las mediciones (comparar fases)</option>
           {list.map((r) => (
             <option key={r.m.id} value={`m:${r.m.id}`}>
               {`Medición ${r.m.label} (componente similar)`}
@@ -700,6 +742,13 @@ function ReferenceSection({ doc }: { doc: ImageDoc }) {
           <option value="manual">Un valor que ingreso</option>
         </select>
       </label>
+      {ref.type === 'coolest' && (
+        <p class="note" data-testid="phases-note">
+          {refIds.value.size === 0
+            ? 'Marca la misma pieza en cada fase (al menos dos mediciones): cada una se compara con la más fría.'
+            : 'Cada medición se compara con la más fría de su grupo. Para comparar por separado piezas distintas, o dejar una medición fuera, elige su grupo en el detalle de la medición.'}
+        </p>
+      )}
       {ref.type === 'manual' && (
         <NumberField
           id="ref-manual"
@@ -915,7 +964,27 @@ function FusionSection({ doc }: { doc: ImageDoc }) {
   const visible = currentVisible.value;
   const d = display.value;
   const mode = compare.value;
+  const [aligningAuto, setAligningAuto] = useState(false);
   if (!visible) return null;
+  const alignAuto = async () => {
+    const t = temps.peek();
+    if (!t) return;
+    setAligningAuto(true);
+    try {
+      // Parte de la estimación de las cámaras, no de un ajuste manual anterior.
+      const result = await autoAlign(doc, visible, t, placementFor({ ...doc, fusion: null }, visible));
+      if (result.score < MIN_ALIGN_SCORE) {
+        notify(`No se encontró un calce claro entre los contornos de la foto y de la termografía (coincidencia: ${Math.round(result.score * 100)} %). Alinéala a mano.`, 'error');
+      } else {
+        setFusion(doc.id, result.placement);
+        notify(`Foto alineada con la termografía (coincidencia de contornos: ${Math.round(result.score * 100)} %).`);
+      }
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'No se pudo alinear la foto.', 'error');
+    } finally {
+      setAligningAuto(false);
+    }
+  };
   const setMode = (m: typeof mode) => {
     compare.value = m;
     if (m !== 'fusion') aligning.value = false;
@@ -949,6 +1018,9 @@ function FusionSection({ doc }: { doc: ImageDoc }) {
               <input id="fusion-opacity" class="slider" type="range" min={0.05} max={1} step={0.01} value={d.fusionOpacity} onInput={(e) => updateDisplay({ fusionOpacity: Number((e.currentTarget as HTMLInputElement).value) })} />
             </label>
           )}
+          <button id="fusion-auto" class="btn btn-ghost btn-small" type="button" disabled={aligningAuto} onClick={() => void alignAuto()} title="Busca el mejor calce entre los contornos de la foto y los de la termografía">
+            {aligningAuto ? 'Alineando…' : 'Alinear automáticamente'}
+          </button>
           <Toggle id="fusion-align" label="Alinear la foto con el mouse" checked={aligning.value} onChange={(on) => (aligning.value = on)} />
           {doc.fusion && (
             <button class="link" type="button" onClick={() => setFusion(doc.id, null)}>
@@ -956,8 +1028,8 @@ function FusionSection({ doc }: { doc: ImageDoc }) {
             </button>
           )}
           <p class="note">
-            La posición inicial se estima con las focales de las dos cámaras. Las cámaras del dron no apuntan exactamente al mismo punto, así que el ajuste fino se
-            hace a mano y queda guardado con la imagen.
+            La posición inicial se estima con las focales de las dos cámaras. «Alinear automáticamente» la corrige buscando dónde calzan los contornos de las dos
+            imágenes; si no queda bien, ajústala a mano. La alineación se guarda con la imagen.
           </p>
         </>
       )}

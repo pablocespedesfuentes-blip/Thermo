@@ -12,6 +12,7 @@ import {
   currentDoc,
   currentVisible,
   deltas,
+  refIds,
   display,
   hover,
   paletteLut,
@@ -151,13 +152,14 @@ export function Viewer() {
       octx.clearRect(0, 0, cssW, cssH);
       if (!sourceData) return;
       const deltaMap = deltas.peek();
+      const refs = refIds.peek();
       const items: OverlayItem[] = results.peek().map((r) => ({
         m: r.m,
         stats: r.stats,
         value: r.value,
         delta: deltaMap.get(r.m.id)?.delta,
         severity: deltaMap.get(r.m.id)?.classification.severity,
-        isReference: doc?.reference.type === 'measurement' && doc.reference.id === r.m.id,
+        isReference: refs.has(r.m.id),
       }));
       const options: OverlayOptions = {
         toScreen: (x, y) => [ox + x * scale, oy + y * scale],

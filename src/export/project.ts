@@ -76,13 +76,14 @@ function cleanMeasurement(v: unknown): Measurement | null {
   const out: Measurement = { id: m.id, label: m.label, shape };
   if (num(m.emissivity)) out.emissivity = m.emissivity;
   if (typeof m.note === 'string') out.note = m.note;
+  if (m.group === null || m.group === 'A' || m.group === 'B' || m.group === 'C') out.group = m.group;
   return out;
 }
 
 function cleanReference(v: unknown): Reference | undefined {
   const r = v as Record<string, unknown>;
   if (!r || typeof r !== 'object') return undefined;
-  if (r.type === 'none' || r.type === 'ambient') return { type: r.type };
+  if (r.type === 'none' || r.type === 'ambient' || r.type === 'coolest') return { type: r.type };
   if (r.type === 'measurement' && typeof r.id === 'string') return { type: 'measurement', id: r.id };
   if (r.type === 'manual' && num(r.value)) return { type: 'manual', value: r.value };
   return undefined;
