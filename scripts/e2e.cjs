@@ -26,6 +26,52 @@ function check(name, ok, detail = '') {
   }
 }
 const near = (a, b, tol) => Math.abs(a - b) <= tol;
+
+/** Ancho y alto de un JPEG, leídos de su cabecera. */
+function jpegSize(buf) {
+  for (let i = 2; i + 9 < buf.length && buf[i] === 0xff; i += 2 + buf.readUInt16BE(i + 2)) {
+    const marker = buf[i + 1];
+    if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) return { width: buf.readUInt16BE(i + 7), height: buf.readUInt16BE(i + 5) };
+  }
+  return { width: 0, height: 0 };
+}
+
+/**
+ * Lee un informe HTML igual que `extract_dji_html.py`, el extractor del formato Flash Report: mismas
+ * expresiones y mismas reglas (térmica = último PNG del tamaño del viewBox antes del svg; fotos = los JPEG
+ * de más de 1000 px de ancho, repartidos por orden; número de vista = «(N)» del nombre o la posición).
+ */
+function readHtmlReport(html) {
+  const images = [...html.matchAll(/data:image\/(\w+);base64,([A-Za-z0-9+/=]+)/g)].map((m) => {
+    const bytes = Buffer.from(m[2], 'base64');
+    const size = m[1] === 'png' ? { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) } : m[1] === 'jpeg' ? jpegSize(bytes) : { width: 0, height: 0 };
+    return { pos: m.index, fmt: m[1], ...size };
+  });
+  const text = html.replace(/data:[^"')\s]+/g, '[DATA]');
+  const svgs = [...html.matchAll(/<svg[^>]*viewBox="0 0 (\d+) (\d+)"[^>]*>.*?<\/svg>/gs)].filter((m) => m[0].includes('<text'));
+  const blocks = [...text.matchAll(/<h1>([^<]+)<\/h1>\s*<time>([^<]+)<\/time>\s*<h2>Measurements<\/h2><table>(.*?)<\/table>(.*?)<\/table>/gs)];
+  const photos = images.filter((i) => i.fmt === 'jpeg' && i.width > 1000);
+  return svgs.map((m, index) => {
+    const marks = {};
+    for (const r of m[0].matchAll(/<rect([^>]*)>(?:<\/rect>)?\s*<text[^>]*>([^<]+)<\/text>/g)) {
+      const a = Object.fromEntries([...r[1].matchAll(/(\w+)="([^"]+)"/g)].map((x) => [x[1], x[2]]));
+      marks[r[2]] = [Number(a.x) + Number(a.width ?? 0) / 2, Number(a.y) + Number(a.height ?? 0) / 2];
+    }
+    const block = blocks[index];
+    const temps = {};
+    if (block) for (const r of block[3].matchAll(/<tr><td>(\w+)<\/td><td>[^<]+<\/td><td>([\d.\-]+)/g)) temps[r[1]] = Number(r[2]);
+    const numbered = /\((\d+)\)/.exec(block ? block[1] : '');
+    return {
+      id: `IR ${String(numbered ? Number(numbered[1]) : index + 1).padStart(2, '0')}`,
+      marks,
+      temps,
+      thermal: images.filter((i) => i.pos < m.index && i.fmt === 'png' && i.width === Number(m[1]) && i.height === Number(m[2])).pop(),
+      photo: photos[index],
+      file: block ? block[1].trim() : undefined,
+      time: block ? block[2].trim() : undefined,
+    };
+  });
+}
 const num = (text) => Number.parseFloat(String(text).replace('−', '-').replace(/\./g, '').replace(',', '.'));
 
 async function main() {
@@ -439,6 +485,35 @@ async function main() {
   const documentXml = strFromU8(docx['word/document.xml']);
   check('informe Word con sus dos imágenes (térmica y visible) y la tabla de mediciones', Object.keys(docx).filter((k) => k.startsWith('word/media/')).length === 2 && documentXml.includes('Rectángulo') && documentXml.includes('Empresa de prueba'));
   check('el informe advierte los parámetros de fábrica, la zona que la cámara no resuelve y qué significa el rango', documentXml.includes('son los de fábrica de la cámara') && documentXml.includes('unos 2 píxeles') && documentXml.includes('Entre paréntesis, el rango de cada lectura'));
+
+  // Informe HTML: es la entrada del formato Flash Report, así que se lee como lo lee su extractor.
+  await page.getByRole('button', { name: 'Informe', exact: true }).click();
+  await page.getByLabel(/La imagen abierta/).check();
+  await page.getByRole('radio', { name: 'HTML (Flash Report)' }).click();
+  check('con todas las vistas con foto, el diálogo no advierte nada sobre las fotos', (await page.locator('[data-testid="photos-note"]').count()) === 0);
+  await page.fill('#rep-detected', '2026-12-17T08:30');
+  const htmlPath = await download(() => page.getByRole('button', { name: /Generar informe de 1/ }).click());
+  const html = fs.readFileSync(htmlPath, 'utf8');
+  const [view] = readHtmlReport(html);
+  check('informe HTML: una vista «IR 01» con el nombre y la hora de la toma', readHtmlReport(html).length === 1 && view.id === 'IR 01' && view.file === 'DJI_20240315104205_0001_T.JPG' && /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(view.time), `${view.id} · ${view.file} · ${view.time}`);
+  check('trae la termografía sin anotaciones en su tamaño nativo (640×512) y la foto visible', !!view.thermal && view.thermal.width === 640 && !!view.photo, JSON.stringify([view.thermal, view.photo]));
+  const savedByLabel = Object.fromEntries(saved.measurements.map((m) => [m.label, m]));
+  const tableValues = Object.fromEntries(await Promise.all(Object.keys(view.temps).map(async (label) => [label, num((await rowText(label)).split(' ').find((t) => /^[−-]?\d+,\d$/.test(t)))])));
+  check('cada medición de la pantalla va con su marcador y su valor', Object.keys(view.temps).length === (await rows().count()) && Object.keys(view.marks).length === (await rows().count()), `${Object.keys(view.temps)} / ${Object.keys(view.marks)}`);
+  check('los valores del informe son los de la pantalla', Object.keys(view.temps).every((label) => near(view.temps[label], tableValues[label], 0.051)), JSON.stringify([view.temps, tableValues]));
+  const spot = savedByLabel.P1.shape;
+  check('el marcador de un punto queda en su píxel, y el de un área en un píxel de la imagen', near(view.marks.P1[0], spot.x, 0.01) && near(view.marks.P1[1], spot.y, 0.01) && Object.values(view.marks).every(([x, y]) => x > 0 && x < 640 && y > 0 && y < 512), JSON.stringify(view.marks));
+  check('lleva la fecha de detección que se indicó en el diálogo', html.includes('17-12-2026 a las 08:30 (fecha y hora de detección)'));
+  check('el informe HTML no trae programas ni enlaces a la red', !/<script|https?:\/\//.test(html));
+
+  await page.getByRole('button', { name: 'Informe', exact: true }).click();
+  await page.getByLabel(/Todas \(5\)/).check();
+  await page.getByRole('radio', { name: 'HTML (Flash Report)' }).click();
+  check('si solo algunas imágenes tienen foto, el diálogo avisa que el Flash Report no las tomará', (await page.locator('[data-testid="photos-note"]').innerText().catch(() => '')).includes('Solo 1 de las 5'));
+  const html5 = fs.readFileSync(await download(() => page.getByRole('button', { name: /Generar informe de 5/ }).click()), 'utf8');
+  const views5 = readHtmlReport(html5);
+  check('informe HTML del lote: 5 vistas numeradas, cada una con su termografía', views5.length === 5 && views5.map((v) => v.id).join() === 'IR 01,IR 02,IR 03,IR 04,IR 05' && views5.every((v) => v.thermal && v.file), views5.map((v) => `${v.id} ${v.file}`).join(' | '));
+  check('con fotos solo en algunas vistas, ninguna queda al alcance del extractor (no las cruzaría de vista)', views5.every((v) => !v.photo) && html5.includes('data:image/jpeg') && html5.includes('data-fotos="parcial"'));
 
   // ------------------------------------------------------------------ 11. Lote
   console.log('\n11. Vista de lote');

@@ -104,7 +104,7 @@ export function computeResults(doc: ImageDoc, base: Float32Array, withEmissivity
 }
 
 /** Píxel del que sale el valor de una medición: el centro de un punto, o el más caliente de una línea o área. */
-function readingPixel(r: MeasurementResult): { x: number; y: number } | null {
+export function readingPixel(r: MeasurementResult): { x: number; y: number } | null {
   if (r.m.shape.type === 'spot') return { x: Math.floor(r.m.shape.x), y: Math.floor(r.m.shape.y) };
   return r.stats ? { x: r.stats.maxAt.x, y: r.stats.maxAt.y } : null;
 }

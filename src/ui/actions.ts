@@ -7,7 +7,7 @@ import { solveEmissivity, type MeasureParams } from '../core/radiometry';
 import { autoRange, objectProfile, renderRgba } from '../core/render';
 import { buildPaletteLut, paletteById } from '../core/palettes';
 import { findHotspots, suggestHotspotThreshold } from '../core/analysis';
-import { pairKey, pickVisible, type Placement } from '../core/files';
+import { compareNames, pairKey, pickVisible, type Placement } from '../core/files';
 import { shapeIndices, type Shape } from '../core/roi';
 import { cleanAnalysis, type SavedAnalysis } from '../export/project';
 import { computeTemps } from './compute';
@@ -323,7 +323,7 @@ export interface AddFilesHooks {
 /** Abre archivos: termografías R-JPEG, fotos visibles que las acompañan y proyectos guardados. */
 export async function addFiles(files: File[], hooks: AddFilesHooks = {}): Promise<void> {
   const projects = files.filter((f) => /\.json$/i.test(f.name));
-  const candidates = files.filter((f) => isJpegName(f.name)).sort((a, b) => a.name.localeCompare(b.name));
+  const candidates = files.filter((f) => isJpegName(f.name)).sort((a, b) => compareNames(a.name, b.name));
   for (const p of projects) hooks.onProject?.(await p.text(), p.name);
   if (candidates.length === 0) {
     if (projects.length === 0 && files.length > 0) {

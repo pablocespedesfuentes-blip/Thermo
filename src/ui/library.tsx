@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'preact/hooks';
+import { compareNames } from '../core/files';
 import { deltaToUnit, formatDelta, formatNumber, formatTemp, toUnit, UNIT_SYMBOL } from '../core/units';
 import { applyParamsTo, detectHotspotsAll, openImage, removeImages } from './actions';
 import { exportBatchCsv, exportWorkbook } from './exports';
@@ -45,6 +46,7 @@ export function Library() {
       return d.measurements.length;
     };
     return [...filtered].sort((a, b) => {
+      if (sort.key === 'name') return compareNames(a.name, b.name) * sort.dir;
       const va = value(a);
       const vb = value(b);
       return (va < vb ? -1 : va > vb ? 1 : 0) * sort.dir;

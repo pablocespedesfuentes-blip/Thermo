@@ -133,3 +133,37 @@ entre 8 y 23 m. En una de ellas, cambiar la temperatura reflejada/aire de 25 a 0
   gris, al doble de tamaño y corrida; el margen se rellena con la escena reflejada porque un marco liso
   mete un borde falso justo en el límite de la termografía y sesga la escala.
 
+## Informe HTML para el Flash Report
+
+El hallazgo de una inspección se comunica con el formato Flash Report de Confiabilidad: una lámina con
+qué, dónde, cuándo, área afectada y acciones. Ese formato tiene un extractor (`extract_dji_html.py`) que
+lee un informe termográfico en HTML y saca de cada vista la termografía, la foto, los marcadores, las
+temperaturas, la hora y las coordenadas. El informe HTML de Thermo (`src/export/html.ts`) se escribe con
+la estructura que ese extractor busca, sin tocar el extractor.
+
+- **Lo que el extractor exige.** La termografía como PNG en su tamaño nativo y sin anotaciones, antes del
+  `<svg viewBox="0 0 ancho alto">` de sus marcadores; cada marcador como `<rect>` seguido de `<text>` con
+  la etiqueta, centrado en el píxel medido; `<h1>archivo</h1><time>fecha</time><h2>Measurements</h2><table>`
+  con filas etiqueta, tipo y valor en °C con punto decimal; y una segunda tabla con la fila `Coordinates`.
+  Las palabras en inglés y los números con punto quedan en el archivo, pero la hoja de estilos muestra el
+  texto en español y los valores con coma. El archivo no lleva programas ni enlaces.
+- **El marcador va en el píxel que da el valor**: el centro de un punto, o el píxel más caliente de una
+  línea o un área (`readingPixel`). Así la etiqueta que el Flash Report dibuja queda sobre el componente.
+- **Numeración de las vistas.** El extractor numera cada vista con el «(N)» del nombre del archivo y, si
+  no lo trae, con su posición. `viewIds` sigue la misma regla para que el «IR 07» del informe sea el de
+  las imágenes extraídas. Si dos vistas quedaran con el mismo número, el extractor escribiría una imagen
+  sobre la otra: en ese caso todas se numeran por posición y los paréntesis del nombre se escriben como
+  entidades, que se ven igual pero el extractor no reconoce. Los archivos se ordenan con los números por
+  su valor (`compareNames`), para que «(7)» vaya antes que «(12)».
+- **Fotos visibles.** El extractor toma por foto de una vista todo JPEG de más de 1000 px de ancho y las
+  reparte por orden. Eso solo sirve si todas las vistas traen foto. Si a alguna le falta, las demás se
+  reducen a 1000 px (`photosForFlashReport`): se ven en el informe, el extractor no las toma y ninguna
+  termina en la vista equivocada. El diálogo lo avisa antes de generar.
+- **Fecha de detección.** En un hallazgo de inspección, el «cuándo» del Flash Report es el momento del
+  análisis, no el de la toma. El informe lo lleva como «Análisis realizado», con la hora actual por
+  defecto y editable en el diálogo; las horas de las tomas van aparte.
+- **Validación.** `tests/html.test.ts` y la prueba de punta a punta leen el informe con las mismas
+  expresiones regulares del extractor. Además, el extractor real se corrió sobre informes generados con
+  inspecciones reales (pares completos, fotos solo en algunas vistas, archivos «(N)» y números repetidos)
+  y sus marcadores se usaron con el anotador del formato para comprobar que caen sobre los componentes.
+

@@ -23,7 +23,9 @@ todos sin fallas. Sin `npm run samples`, las pruebas contra el SDK se omiten: no
 
 - `src/core/`: lectura del R-JPEG, modelo radiométrico, paletas, mediciones, análisis. Sin DOM y sin
   importar nada de `src/ui/`.
-- `src/export/`: CSV, TIFF, Excel, KML, PDF, Word, proyecto.
+- `src/export/`: CSV, TIFF, Excel, KML, PDF, Word, HTML, proyecto. `html.ts` es la entrada del formato
+  Flash Report: su estructura la fija un extractor externo que la lee con expresiones regulares, y
+  `tests/html.test.ts` repite esas expresiones. Un cambio de etiquetas ahí puede romper el Flash Report.
 - `src/ui/`: interfaz en Preact con signals. `compute.ts` tiene los cálculos que comparten la pantalla,
   las exportaciones y el informe; un número que aparece en dos lugares sale de ahí.
 - `tests/`: Vitest. `tests/fixtures/oracle.json` son huellas de resultados del Thermal SDK de DJI.

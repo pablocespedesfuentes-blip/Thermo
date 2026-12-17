@@ -56,6 +56,11 @@ llega recomprimida y pierde los datos de temperatura, aunque se vea igual.
   posición y la máxima de cada imagen que tenga GPS.
 - **Recorte a −20 °C opcional**, para comparar lecturas del cielo con DJI Thermal Analysis Tool 3.
 - **Informe** con columna de evaluación y acción recomendada por medición, y hallazgos por imagen.
+- **Informe HTML, listo para el Flash Report.** Un solo archivo que se abre en cualquier navegador. Cada
+  imagen va como una vista «IR 01, IR 02…» con su termografía sin anotaciones, un marcador en el píxel de
+  cada medición, los valores, la hora de la toma, las coordenadas y la fecha y hora de detección (la del
+  análisis, que se puede corregir al generar el informe). Tiene la estructura que lee el extractor del
+  formato Flash Report de Confiabilidad, de modo que el hallazgo pasa a la lámina sin copiar datos a mano.
 
 ## Qué hace
 
@@ -93,6 +98,8 @@ llega recomprimida y pierde los datos de temperatura, aunque se vea igual.
 - Mediciones y resumen del lote (CSV con coma decimal, o libro Excel .xlsx).
 - Posiciones para Google Earth (KML).
 - Informe en PDF o Word, con logo, resumen y una página por imagen.
+- Informe en HTML: el mismo contenido en un archivo que se abre en el navegador y que sirve de entrada
+  al formato Flash Report.
 - Proyecto (JSON): guarda el análisis sin modificar nunca las imágenes originales.
 
 ## Cámaras y exactitud
@@ -155,7 +162,7 @@ manejar la aplicación en un navegador, y context7, para consultar documentació
 
 ```
 src/core/     lectura del R-JPEG, modelo radiométrico, paletas, mediciones, análisis
-src/export/   CSV, TIFF, Excel, KML, PDF, Word, proyecto
+src/export/   CSV, TIFF, Excel, KML, PDF, Word, HTML, proyecto
 src/ui/       interfaz (Preact)
 tests/        pruebas (Vitest)
 scripts/      descarga de muestras, prueba de punta a punta

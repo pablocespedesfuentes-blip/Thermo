@@ -11,7 +11,7 @@ import { allCriteria, computeTemps, needsConditions } from './compute';
 import { exportReport } from './exports';
 import { IconClose } from './icons';
 import { NumberField } from './panels';
-import { checked, currentDoc, dialog, failures, frame, images, notify, selectedId, settings, updateSettings } from './store';
+import { checked, currentDoc, dialog, failures, frame, images, notify, selectedId, settings, updateSettings, visibles } from './store';
 
 function Modal({ title, children, wide = false }: { title: string; children: ComponentChildren; wide?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -48,18 +48,26 @@ function Modal({ title, children, wide = false }: { title: string; children: Com
 
 // ---------------------------------------------------------------------------------------------
 
+/** Fecha y hora locales en el formato de un campo `datetime-local`. */
+function localDateTime(d: Date): string {
+  const p2 = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}T${p2(d.getHours())}:${p2(d.getMinutes())}`;
+}
+
 function ReportDialog() {
   const all = images.value;
   const current = currentDoc.value;
   const marked = [...checked.value].filter((id) => all.some((d) => d.id === id));
   const withMeasurements = all.filter((d) => d.measurements.length > 0).map((d) => d.id);
   const [scope, setScope] = useState<'current' | 'marked' | 'measured' | 'all'>(marked.length > 0 ? 'marked' : 'current');
-  const [format, setFormat] = useState<'pdf' | 'docx'>('pdf');
+  const [format, setFormat] = useState<'pdf' | 'docx' | 'html'>('pdf');
   const [includeVisible, setIncludeVisible] = useState(true);
+  const [detected, setDetected] = useState(() => localDateTime(new Date()));
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const r = settings.value.report;
   const setReport = (patch: Partial<typeof r>) => updateSettings({ report: { ...r, ...patch } });
   const ids = scope === 'current' ? (current ? [current.id] : []) : scope === 'marked' ? marked : scope === 'measured' ? withMeasurements : all.map((d) => d.id);
+  const withPhoto = all.filter((d) => ids.includes(d.id) && visibles.value.some((v) => v.id === d.visibleId)).length;
 
   const onLogo = (e: Event) => {
     const file = (e.currentTarget as HTMLInputElement).files?.[0];
@@ -76,7 +84,8 @@ function ReportDialog() {
   const generate = async () => {
     setProgress({ done: 0, total: ids.length });
     try {
-      await exportReport(ids, format, includeVisible, (done, total) => setProgress({ done, total }));
+      const when = new Date(detected);
+      await exportReport(ids, format, includeVisible, (done, total) => setProgress({ done, total }), Number.isNaN(when.getTime()) ? undefined : when);
       dialog.value = null;
     } catch (err) {
       notify(`No se pudo generar el informe: ${err instanceof Error ? err.message : String(err)}`, 'error');
@@ -140,7 +149,29 @@ function ReportDialog() {
         <button type="button" role="radio" aria-checked={format === 'docx'} class={`chip${format === 'docx' ? ' is-on' : ''}`} onClick={() => setFormat('docx')}>
           Word (editable)
         </button>
+        <button type="button" role="radio" aria-checked={format === 'html'} class={`chip${format === 'html' ? ' is-on' : ''}`} onClick={() => setFormat('html')}>
+          HTML (Flash Report)
+        </button>
       </div>
+      {format === 'html' && (
+        <>
+          <p class="note">
+            Un solo archivo que se abre en cualquier navegador y que sirve de entrada al formato Flash Report: cada imagen va como una vista «IR 01, IR 02…» con su
+            termografía, los marcadores y valores de sus mediciones, la hora de la toma, las coordenadas y la fecha de detección. Ponle una nota a cada medición (por
+            ejemplo «fusible central») para que el reporte use ese nombre.
+          </p>
+          <label class="field" for="rep-detected">
+            <span class="field-label">Fecha y hora de detección (cuándo se analizaron las imágenes)</span>
+            <input id="rep-detected" class="text-input" type="datetime-local" value={detected} onChange={(e) => setDetected((e.currentTarget as HTMLInputElement).value)} />
+          </label>
+          {includeVisible && withPhoto > 0 && withPhoto < ids.length && (
+            <p class="note is-warning" data-testid="photos-note">
+              Solo {withPhoto} de las {ids.length} imágenes elegidas tienen foto visible. El informe las muestra, pero el Flash Report toma las fotos de un informe solo
+              cuando todas sus vistas traen la suya. Las termografías y sus valores no cambian.
+            </p>
+          )}
+        </>
+      )}
       <footer class="modal-foot">
         {progress && (
           <span class="progress-text" role="status">

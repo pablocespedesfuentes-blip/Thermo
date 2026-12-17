@@ -137,3 +137,8 @@ export function fusionPlacement(thermal: Frame35 & { model?: string }, visible: 
   }
   return { scale, dx: (thermal.width - visible.width * scale) / 2 - offsetX, dy: (thermal.height - visible.height * scale) / 2 - offsetY };
 }
+
+/** Orden de los archivos por nombre, con los números por su valor: «(7)» va antes que «(12)». */
+export function compareNames(a: string, b: string): number {
+  return a.localeCompare(b, 'es', { numeric: true });
+}

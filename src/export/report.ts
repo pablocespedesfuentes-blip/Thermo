@@ -1,14 +1,16 @@
 import { jsPDF } from 'jspdf';
 import { LOAD_MIN, loadCorrectionState } from '../core/analysis';
 import { buildPaletteLut, paletteById } from '../core/palettes';
+import { renderRgba } from '../core/render';
 import { DEFAULT_TOLERANCE, FACTORY_PARAMS, type PixelIssue, type ReadingSensitivity } from '../core/uncertainty';
 import { formatDelta, formatNumber, formatTemp, toUnit, UNIT_SYMBOL, type TempUnit } from '../core/units';
 import { ensureFrame, summarize } from '../ui/actions';
-import { analyzeImage, criterionFor, groupOf, issueText, needsConditions, rangeFor, referenceIds, referenceValue, worstSeverity, type DeltaResult, type MeasurementResult } from '../ui/compute';
+import { analyzeImage, criterionFor, groupOf, issueText, needsConditions, rangeFor, readingPixel, referenceIds, referenceValue, worstSeverity, type DeltaResult, type MeasurementResult } from '../ui/compute';
 import { SEVERITY_COLORS } from '../ui/overlay';
 import type { AppSettings, DisplaySettings, ImageDoc, ImageSummary, VisibleDoc } from '../ui/store';
 import { canvasBytes, renderAnnotated } from './annotate';
 import { buildDocx, type DocBlock, type DocCell } from './docx';
+import { buildReportHtml, viewIds } from './html';
 
 interface Picture {
   data: Uint8Array;
@@ -19,6 +21,8 @@ interface Picture {
 export interface ReportImage {
   doc: ImageDoc;
   annotated: Picture;
+  /** Termografía sin anotaciones, en su tamaño nativo (solo si se pidió, para el informe HTML). */
+  plain: Picture | null;
   visible: Picture | null;
   results: MeasurementResult[];
   deltas: Map<string, DeltaResult>;
@@ -42,17 +46,19 @@ export interface ReportInputs {
   display: DisplaySettings;
   settings: AppSettings;
   includeVisible: boolean;
+  /** Incluir además cada termografía sin anotaciones (para el informe HTML). */
+  plain?: boolean;
   onProgress?: (done: number, total: number) => void;
 }
 
-async function visiblePicture(v: VisibleDoc): Promise<Picture | null> {
+/** Vuelve a codificar una imagen como JPEG, reducida según `factor` (que recibe su ancho y su alto). */
+async function scaledJpeg(source: Blob, factor: (width: number, height: number) => number): Promise<Picture | null> {
   try {
-    const bitmap = await createImageBitmap(v.file);
-    const max = 1400;
-    const f = Math.min(1, max / Math.max(bitmap.width, bitmap.height));
+    const bitmap = await createImageBitmap(source);
+    const f = Math.min(1, factor(bitmap.width, bitmap.height));
     const canvas = document.createElement('canvas');
-    canvas.width = Math.round(bitmap.width * f);
-    canvas.height = Math.round(bitmap.height * f);
+    canvas.width = Math.max(1, Math.round(bitmap.width * f));
+    canvas.height = Math.max(1, Math.round(bitmap.height * f));
     const ctx = canvas.getContext('2d')!;
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
@@ -61,6 +67,26 @@ async function visiblePicture(v: VisibleDoc): Promise<Picture | null> {
   } catch {
     return null;
   }
+}
+
+const visiblePicture = (v: VisibleDoc) => scaledJpeg(v.file, (w, h) => 1400 / Math.max(w, h));
+
+/** El extractor del Flash Report toma por «foto de una vista» todo JPEG de más de este ancho, en píxeles. */
+const EXTRACTOR_PHOTO_WIDTH = 1000;
+
+/**
+ * Deja las fotos visibles como las necesita el extractor del Flash Report, que las reparte entre las vistas
+ * por orden: sirve solo si todas las vistas traen una. Si a alguna le falta, las demás se reducen para que el
+ * extractor no las tome y no termine cada foto en la vista equivocada.
+ * @returns false si hubo que reducirlas (el Flash Report no podrá sacar las fotos de este informe)
+ */
+export async function photosForFlashReport(data: ReportData): Promise<boolean> {
+  const wide = data.images.filter((img) => img.visible && img.visible.width > EXTRACTOR_PHOTO_WIDTH);
+  if (wide.length === 0 || wide.length === data.images.length) return true;
+  for (const img of wide) {
+    img.visible = await scaledJpeg(new Blob([img.visible!.data as BlobPart], { type: 'image/jpeg' }), (w) => EXTRACTOR_PHOTO_WIDTH / w);
+  }
+  return false;
 }
 
 /** Calcula todo lo que el informe necesita de cada imagen (lee de nuevo los archivos que no estén en memoria). */
@@ -93,9 +119,21 @@ export async function collectReport(inputs: ReportInputs): Promise<ReportData> {
       withScale: true,
     });
     const visible = inputs.includeVisible && doc.visibleId ? inputs.visibles.find((v) => v.id === doc.visibleId) : undefined;
+    let plain: Picture | null = null;
+    if (inputs.plain) {
+      const bare = document.createElement('canvas');
+      bare.width = doc.width;
+      bare.height = doc.height;
+      const ctx = bare.getContext('2d')!;
+      const pixels = ctx.createImageData(doc.width, doc.height);
+      renderRgba(temps, { ...rangeFor(temps, display), lut }, pixels.data);
+      ctx.putImageData(pixels, 0, 0);
+      plain = { data: await canvasBytes(bare, 'image/png'), width: doc.width, height: doc.height };
+    }
     images.push({
       doc,
       annotated: { data: await canvasBytes(canvas, 'image/jpeg', 0.92), width: canvas.width, height: canvas.height },
+      plain,
       visible: visible ? await visiblePicture(visible) : null,
       results,
       deltas,
@@ -282,6 +320,86 @@ function findingsText(data: ReportData): string {
     .join(' · ');
 }
 const SUMMARY_HEADER = ['N.º', 'Imagen', 'Fecha', 'Máxima', 'Mayor diferencia', 'Evaluación'];
+
+// ---------------------------------------------------------------------------------------------
+// HTML
+
+/**
+ * Informe en un archivo HTML. Es también la entrada del formato Flash Report (ver `html.ts`): cada imagen
+ * va como una vista «IR NN», con su termografía sin anotaciones, los marcadores de sus mediciones y sus
+ * datos. Requiere que `collectReport` se haya llamado con `plain`.
+ */
+/**
+ * Informe en HTML, que además es la entrada del formato Flash Report.
+ * @param detectedAt cuándo se hizo el análisis; si no se indica, el momento en que se genera el informe
+ */
+export function reportHtml(data: ReportData, detectedAt: Date = data.generatedAt): string {
+  const { settings, generatedAt } = data;
+  const r = settings.report;
+  const unit = settings.unit;
+  const p2 = (n: number) => String(n).padStart(2, '0');
+  const facts: Array<[string, string]> = [];
+  if (r.company) facts.push(['Empresa', r.company]);
+  if (r.site) facts.push(['Instalación o equipo', r.site]);
+  if (r.inspector) facts.push(['Inspector', r.inspector]);
+  const taken = data.images.map((img) => img.doc.meta.dateTime).filter((d): d is string => !!d).sort();
+  if (taken.length) {
+    const first = dateText(taken[0]);
+    const last = dateText(taken[taken.length - 1]);
+    facts.push(['Imágenes tomadas', first === last ? first : first.slice(0, 10) === last.slice(0, 10) ? `${first} a ${last.slice(11)}` : `${first} a ${last}`]);
+  }
+  facts.push(['Imágenes', String(data.images.length)]);
+  const { ids } = viewIds(data.images.map((img) => img.doc.name));
+  const summary = summaryRows(data).map((row, i) => [ids[i], ...row.cells.slice(1)]);
+  return buildReportHtml({
+    title: r.title || 'Informe de inspección termográfica',
+    facts,
+    // En un hallazgo de inspección, la detección es el momento del análisis, no el de la toma.
+    analysedAt: `${todayText(detectedAt)} a las ${p2(detectedAt.getHours())}:${p2(detectedAt.getMinutes())} (fecha y hora de detección)`,
+    summaryHeader: ['Vista', ...SUMMARY_HEADER.slice(1)],
+    summaryRows: summary,
+    views: data.images.map((img) => {
+      const rows = measurementRows(img, unit);
+      const gps = img.doc.meta.gps;
+      const paragraphs: string[] = [];
+      const reference = referenceText(img, settings);
+      if (reference) paragraphs.push(reference);
+      paragraphs.push(...cautionTexts(img, unit));
+      if (img.doc.notes.trim()) paragraphs.push(`Observaciones: ${img.doc.notes.trim()}`);
+      if (img.doc.warnings.length) paragraphs.push('Las temperaturas de esta imagen son aproximadas (la cámara usa una calibración que Thermo no incluye).');
+      return {
+        name: img.doc.name,
+        dateTime: img.doc.meta.dateTime ? img.doc.meta.dateTime.replace('T', ' ') : 'sin fecha',
+        width: img.doc.width,
+        height: img.doc.height,
+        thermalPng: img.plain?.data ?? new Uint8Array(),
+        visibleJpeg: img.visible?.data ?? null,
+        measurementHeader: [...MEASUREMENT_HEADER.slice(2), 'Nota', 'Advertencia'],
+        measurements: img.results.flatMap((res, i) => {
+          const at = readingPixel(res);
+          if (!at) return [];
+          // El centro de un punto ya viene en coordenadas de centro de píxel; el máximo de un área, en índice de píxel.
+          const centre = res.m.shape.type === 'spot' ? { x: res.m.shape.x, y: res.m.shape.y } : { x: at.x + 0.5, y: at.y + 0.5 };
+          const issue = img.issues.get(res.m.id);
+          return [
+            {
+              label: res.m.label,
+              type: SHAPE_NAME[res.m.shape.type],
+              x: centre.x,
+              y: centre.y,
+              celsius: res.value,
+              cells: [...rows[i].cells.slice(2), res.m.note ?? '', issue ? issueText(issue) : ''],
+            },
+          ];
+        }),
+        coordinates: gps ? `${gps.latitude.toFixed(6)}, ${gps.longitude.toFixed(6)}` : null,
+        facts: [...captureRows(img).filter(([k]) => k !== 'Archivo' && k !== 'Posición'), ...paramRows(img, unit)].map(([k, v]) => [k, v] as [string, string]),
+        paragraphs,
+      };
+    }),
+    footer: `Generado con THERMO DJI V2 el ${todayText(generatedAt)}`,
+  });
+}
 
 // ---------------------------------------------------------------------------------------------
 // Word

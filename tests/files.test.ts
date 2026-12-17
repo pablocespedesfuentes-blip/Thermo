@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fusionPlacement, parseDjiName, pairKey, pickVisible } from '../src/core/files';
+import { compareNames, fusionPlacement, parseDjiName, pairKey, pickVisible } from '../src/core/files';
 
 describe('nombres de archivo DJI', () => {
   it('reconoce la térmica, la visible y el zoom de una misma captura', () => {
@@ -93,3 +93,14 @@ describe('ubicación inicial de la foto visible en el Mavic 3T (calibración med
   });
 });
 
+
+describe('orden de los archivos por nombre', () => {
+  it('los números se ordenan por su valor: «(7)» va antes que «(12)»', () => {
+    expect(['Empalme (12).JPG', 'Empalme (7).JPG', 'Empalme (1).JPG'].sort(compareNames)).toEqual(['Empalme (1).JPG', 'Empalme (7).JPG', 'Empalme (12).JPG']);
+  });
+
+  it('los nombres de la cámara quedan en orden de toma', () => {
+    const names = ['DJI_20260909161827_0004_T.JPG', 'DJI_20260909161816_0003_T.JPG', 'DJI_20260909161816_0003_V.JPG'];
+    expect([...names].sort(compareNames)).toEqual(['DJI_20260909161816_0003_T.JPG', 'DJI_20260909161816_0003_V.JPG', 'DJI_20260909161827_0004_T.JPG']);
+  });
+});

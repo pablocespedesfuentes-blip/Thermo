@@ -3,7 +3,7 @@ import { canvasBytes, renderAnnotated } from '../export/annotate';
 import { matrixCsv, tableCsv, type CsvCell } from '../export/csv';
 import { buildKml, type Placemark } from '../export/kml';
 import { parseProject, PROJECT_VERSION, serializeProject, type ProjectFile } from '../export/project';
-import { collectReport, reportDocx, reportPdf } from '../export/report';
+import { collectReport, photosForFlashReport, reportDocx, reportHtml, reportPdf } from '../export/report';
 import { baseName, saveFile, type SaveOutcome } from '../export/save';
 import { encodeFloatTiff } from '../export/tiff';
 import { buildXlsx } from '../export/xlsx';
@@ -343,17 +343,24 @@ export function openProjectText(text: string): void {
   }
 }
 
-/** Genera el informe de las imágenes indicadas. */
+/**
+ * Genera el informe de las imágenes indicadas.
+ * @param detectedAt para el informe HTML: cuándo se hizo el análisis (en el Flash Report, la fecha de detección)
+ */
 export async function exportReport(
   ids: string[],
-  format: 'pdf' | 'docx',
+  format: 'pdf' | 'docx' | 'html',
   includeVisible: boolean,
   onProgress: (done: number, total: number) => void,
+  detectedAt?: Date,
 ): Promise<void> {
   const docs = images.peek().filter((d) => ids.includes(d.id));
   if (docs.length === 0) return;
-  const data = await collectReport({ docs, visibles: visibles.peek(), display: display.peek(), settings: settings.peek(), includeVisible, onProgress });
+  const html = format === 'html';
+  const data = await collectReport({ docs, visibles: visibles.peek(), display: display.peek(), settings: settings.peek(), includeVisible, plain: html, onProgress });
+  if (html) await photosForFlashReport(data);
   const stem = docs.length === 1 ? `${baseName(docs[0].name)}_informe` : `thermo_informe_${timestamp()}`;
-  if (format === 'pdf') report(await saveFile(`${stem}.pdf`, reportPdf(data), 'application/pdf'), 'Informe PDF');
+  if (html) report(await saveFile(`${stem}.html`, reportHtml(data, detectedAt), 'text/html'), 'Informe HTML');
+  else if (format === 'pdf') report(await saveFile(`${stem}.pdf`, reportPdf(data), 'application/pdf'), 'Informe PDF');
   else report(await saveFile(`${stem}.docx`, reportDocx(data), 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'), 'Informe Word');
 }
