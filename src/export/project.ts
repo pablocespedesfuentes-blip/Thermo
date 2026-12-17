@@ -13,6 +13,8 @@ export interface SavedAnalysis {
   ignoreBackground?: boolean;
   /** Temperatura bajo la cual un píxel es fondo, si el usuario fijó la suya (°C). */
   backgroundCutoff?: number;
+  /** El usuario ya fijó o confirmó los parámetros de medición de la imagen. */
+  conditionsSet?: boolean;
   /** Carga del circuito durante la inspección (% de la nominal). */
   loadPercent?: number | null;
   /** Ubicación de la foto visible sobre la termografía. */
@@ -114,6 +116,7 @@ export function cleanAnalysis(value: unknown): SavedAnalysis {
   if (typeof entry.notes === 'string') saved.notes = entry.notes;
   if (typeof entry.ignoreBackground === 'boolean') saved.ignoreBackground = entry.ignoreBackground;
   if (num(entry.backgroundCutoff)) saved.backgroundCutoff = entry.backgroundCutoff;
+  if (entry.conditionsSet === true) saved.conditionsSet = true;
   if (entry.loadPercent === null || (num(entry.loadPercent) && entry.loadPercent > 0)) saved.loadPercent = entry.loadPercent as number | null;
   const f = entry.fusion as Record<string, unknown> | null | undefined;
   if (f === null) saved.fusion = null;

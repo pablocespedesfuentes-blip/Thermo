@@ -1,14 +1,17 @@
 import type { ComponentChildren } from 'preact';
-import { useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { customCriterionProblem, type CustomCriterion } from '../core/analysis';
 import { MATERIALS } from '../core/emissivity';
-import { formatNumber } from '../core/units';
-import { autosaveState, autosavedCount, clearAutosaved, refreshSummaries, setParams, updateMeasurement } from './actions';
-import { allCriteria } from './compute';
+import type { MeasureParams } from '../core/radiometry';
+import { clampParams } from '../core/rjpeg';
+import { FACTORY_PARAMS } from '../core/uncertainty';
+import { formatNumber, formatTemp, fromUnit, UNIT_SYMBOL } from '../core/units';
+import { applyParamsTo, autosaveState, autosavedCount, clearAutosaved, refreshSummaries, restoreCameraParams, setParams, summarize, updateMeasurement } from './actions';
+import { allCriteria, computeTemps, needsConditions } from './compute';
 import { exportReport } from './exports';
 import { IconClose } from './icons';
 import { NumberField } from './panels';
-import { checked, currentDoc, dialog, failures, images, notify, selectedId, settings, updateSettings } from './store';
+import { checked, currentDoc, dialog, failures, frame, images, notify, selectedId, settings, updateSettings } from './store';
 
 function Modal({ title, children, wide = false }: { title: string; children: ComponentChildren; wide?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -565,8 +568,165 @@ function FailuresDialog() {
   );
 }
 
+/** Lee un número escrito con coma o punto. Vacío = null (no cambiar); texto que no es número = NaN. */
+function optionalNumber(text: string): number | null {
+  const clean = text.trim().replace(',', '.').replace('\u2212', '-');
+  if (clean === '') return null;
+  const value = Number(clean);
+  return Number.isFinite(value) ? value : NaN;
+}
+
+/** Condiciones de la inspección: fija los parámetros de medición de muchas imágenes de una vez. */
+function ConditionsDialog() {
+  const unit = settings.value.unit;
+  const sym = UNIT_SYMBOL[unit];
+  const all = images.value;
+  const current = currentDoc.value;
+  const f = frame.value;
+  const marked = all.filter((d) => checked.value.has(d.id));
+  const factory = all.filter((d) => needsConditions(d));
+  const [scope, setScope] = useState<'factory' | 'marked' | 'all'>(factory.length > 0 ? 'factory' : marked.length > 0 ? 'marked' : 'all');
+  const [text, setText] = useState({ reflected: '', distance: '', humidity: '', emissivity: '' });
+  const [busy, setBusy] = useState(false);
+  const docs = scope === 'factory' ? factory : scope === 'marked' ? marked : all;
+  const ids = docs.map((d) => d.id);
+
+  const entered = {
+    reflected: optionalNumber(text.reflected),
+    distance: optionalNumber(text.distance),
+    humidity: optionalNumber(text.humidity),
+    emissivity: optionalNumber(text.emissivity),
+  };
+  const patch: Partial<MeasureParams> = {};
+  if (entered.reflected !== null) patch.reflected = fromUnit(entered.reflected, unit);
+  if (entered.distance !== null) patch.distance = entered.distance;
+  if (entered.humidity !== null) patch.humidity = entered.humidity;
+  if (entered.emissivity !== null) patch.emissivity = entered.emissivity;
+  const invalid = Object.values(entered).some((v) => v !== null && Number.isNaN(v));
+  const empty = Object.keys(patch).length === 0;
+
+  // Efecto sobre la imagen abierta, para ver cuánto pesan estos valores antes de aplicarlos.
+  const preview = useMemo(() => {
+    if (!current || !f || empty || invalid) return null;
+    const clamp = settings.peek().clampLow;
+    const before = summarize(computeTemps(f, current.params, clamp), f.width, f.height);
+    const after = summarize(computeTemps(f, clampParams({ ...current.params, ...patch }, current.limits), clamp), f.width, f.height);
+    return { before, after };
+  }, [current, f, text, unit]);
+
+  const heights = docs.map((d) => d.meta.relativeAltitude).filter((h): h is number => h !== undefined);
+  const maxDistance = docs.reduce((m, d) => Math.min(m, d.limits.distance[1]), Infinity);
+  const set = (key: keyof typeof text) => (e: Event) => setText({ ...text, [key]: (e.currentTarget as HTMLInputElement).value });
+  const field = (key: keyof typeof text, label: string, suffix: string, hint: string) => (
+    <label class="field" for={`cond-${key}`} title={hint}>
+      <span class="field-label">{label}</span>
+      <span class="field-box">
+        <input
+          id={`cond-${key}`}
+          type="text"
+          inputMode="decimal"
+          placeholder="sin cambiar"
+          value={text[key]}
+          aria-invalid={Number.isNaN(entered[key] ?? 0)}
+          onInput={set(key)}
+        />
+        {suffix && <span class="field-suffix">{suffix}</span>}
+      </span>
+    </label>
+  );
+  const run = async (action: () => Promise<void>, done: string) => {
+    setBusy(true);
+    try {
+      await action();
+      notify(done);
+      dialog.value = null;
+    } finally {
+      setBusy(false);
+    }
+  };
+  const count = `${ids.length} ${ids.length === 1 ? 'imagen' : 'imágenes'}`;
+
+  return (
+    <Modal title="Condiciones de la inspección">
+      <p class="note">
+        La cámara guarda en cada imagen los parámetros que tenía al volar. Si nadie los cambió, son los de fábrica (ε {formatNumber(FACTORY_PARAMS.emissivity, 2)} ·{' '}
+        {formatNumber(FACTORY_PARAMS.distance, 0)} m · {formatNumber(FACTORY_PARAMS.humidity, 0)} % · {formatTemp(FACTORY_PARAMS.reflected, unit)}) y no los de esta
+        inspección. La temperatura absoluta depende de ellos; la diferencia entre componentes, mucho menos.
+      </p>
+      <fieldset class="fieldset">
+        <legend>Imágenes</legend>
+        <label class="radio">
+          <input type="radio" name="cond-scope" checked={scope === 'factory'} disabled={factory.length === 0} onChange={() => setScope('factory')} /> Las que siguen con los
+          parámetros de fábrica ({factory.length})
+        </label>
+        <label class="radio">
+          <input type="radio" name="cond-scope" checked={scope === 'marked'} disabled={marked.length === 0} onChange={() => setScope('marked')} /> Las marcadas en el lote (
+          {marked.length})
+        </label>
+        <label class="radio">
+          <input type="radio" name="cond-scope" checked={scope === 'all'} onChange={() => setScope('all')} /> Todas ({all.length})
+        </label>
+      </fieldset>
+      <div class="grid-2">
+        {field('reflected', 'Temp. reflejada / del aire', sym, 'Temperatura del aire durante la inspección. En estas cámaras también hace de temperatura reflejada.')}
+        {field('distance', 'Distancia al objeto', 'm', 'Distancia típica entre el dron y lo inspeccionado.')}
+        {field('humidity', 'Humedad relativa', '%', 'Humedad del aire durante la inspección.')}
+        {field('emissivity', 'Emisividad', '', 'Solo si todas las imágenes miran el mismo material. Si no, se ajusta por medición.')}
+      </div>
+      <p class="note">
+        Deja en blanco lo que no quieras cambiar.
+        {heights.length > 0 &&
+          ` Altura de vuelo registrada en estas imágenes: ${
+            Math.round(Math.min(...heights)) === Math.round(Math.max(...heights))
+              ? `${formatNumber(Math.min(...heights), 0)} m`
+              : `entre ${formatNumber(Math.min(...heights), 0)} y ${formatNumber(Math.max(...heights), 0)} m`
+          } sobre el despegue; orienta, pero no es la distancia al objeto.`}
+        {Number.isFinite(maxDistance) && ` La cámara corrige hasta ${formatNumber(maxDistance, 0)} m.`}
+      </p>
+      {invalid && (
+        <p class="note is-warning" role="alert">
+          Hay un valor que no es un número.
+        </p>
+      )}
+      {preview && current && (
+        <p class="note cond-preview" role="status">
+          En la imagen abierta, la máxima pasa de <strong>{formatTemp(preview.before.max, unit)}</strong> a <strong>{formatTemp(preview.after.max, unit)}</strong> y la
+          temperatura típica de <strong>{formatTemp(preview.before.objectMedian, unit)}</strong> a <strong>{formatTemp(preview.after.objectMedian, unit)}</strong>.
+        </p>
+      )}
+      <p class="note">
+        Sin cambiar valores, también puedes{' '}
+        <button
+          class="link"
+          type="button"
+          disabled={busy || ids.length === 0}
+          title="Marca estas imágenes como revisadas sin cambiar sus parámetros: deja de avisar que están de fábrica"
+          onClick={() => void run(() => applyParamsTo(ids, {}), `Parámetros dados por buenos en ${count}.`)}
+        >
+          dar por buenos los actuales
+        </button>{' '}
+        o{' '}
+        <button class="link" type="button" disabled={busy || ids.length === 0} onClick={() => void run(() => restoreCameraParams(ids), `Parámetros de la cámara restaurados en ${count}.`)}>
+          volver a los que guardó la cámara
+        </button>
+        .
+      </p>
+      <footer class="modal-foot">
+        <button class="btn btn-ghost" type="button" onClick={() => (dialog.value = null)}>
+          Cancelar
+        </button>
+        <button class="btn btn-primary" type="button" disabled={busy || empty || invalid || ids.length === 0} onClick={() => void run(() => applyParamsTo(ids, patch), `Condiciones aplicadas a ${count}.`)}>
+          Aplicar a {count}
+        </button>
+      </footer>
+    </Modal>
+  );
+}
+
 export function Dialogs() {
   switch (dialog.value) {
+    case 'conditions':
+      return <ConditionsDialog />;
     case 'report':
       return <ReportDialog />;
     case 'materials':

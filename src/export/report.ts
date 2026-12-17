@@ -1,9 +1,10 @@
 import { jsPDF } from 'jspdf';
 import { LOAD_MIN, loadCorrectionState } from '../core/analysis';
 import { buildPaletteLut, paletteById } from '../core/palettes';
-import { formatDelta, formatNumber, formatTemp, type TempUnit } from '../core/units';
+import { DEFAULT_TOLERANCE, FACTORY_PARAMS, type PixelIssue, type ReadingSensitivity } from '../core/uncertainty';
+import { formatDelta, formatNumber, formatTemp, toUnit, UNIT_SYMBOL, type TempUnit } from '../core/units';
 import { ensureFrame, summarize } from '../ui/actions';
-import { analyzeImage, criterionFor, rangeFor, referenceValue, worstSeverity, type DeltaResult, type MeasurementResult } from '../ui/compute';
+import { analyzeImage, criterionFor, issueText, needsConditions, rangeFor, referenceValue, worstSeverity, type DeltaResult, type MeasurementResult } from '../ui/compute';
 import { SEVERITY_COLORS } from '../ui/overlay';
 import type { AppSettings, DisplaySettings, ImageDoc, ImageSummary, VisibleDoc } from '../ui/store';
 import { canvasBytes, renderAnnotated } from './annotate';
@@ -21,6 +22,10 @@ export interface ReportImage {
   visible: Picture | null;
   results: MeasurementResult[];
   deltas: Map<string, DeltaResult>;
+  /** Rango de cada lectura si los parámetros están algo errados. */
+  sensitivities: Map<string, ReadingSensitivity>;
+  /** Mediciones cuyo píxel no muestra de verdad al objeto (angosto o de borde). */
+  issues: Map<string, PixelIssue>;
   summary: ImageSummary;
   referenceValue: number;
 }
@@ -66,7 +71,7 @@ export async function collectReport(inputs: ReportInputs): Promise<ReportData> {
   for (let i = 0; i < docs.length; i++) {
     const doc = docs[i];
     const frame = await ensureFrame(doc);
-    const { temps, results, deltas } = analyzeImage(doc, frame, settings);
+    const { temps, results, deltas, sensitivities, issues } = analyzeImage(doc, frame, settings);
     const canvas = renderAnnotated({
       temps,
       width: doc.width,
@@ -93,6 +98,8 @@ export async function collectReport(inputs: ReportInputs): Promise<ReportData> {
       visible: visible ? await visiblePicture(visible) : null,
       results,
       deltas,
+      sensitivities,
+      issues,
       summary: summarize(temps, doc.width, doc.height),
       referenceValue: referenceValue(doc, results),
     });
@@ -140,6 +147,7 @@ function paramRows(img: ReportImage, unit: TempUnit): string[][] {
     [img.doc.ambientParam ? 'Temperatura reflejada' : 'Temperatura reflejada y del aire', formatTemp(p.reflected, unit)],
   ];
   if (img.doc.ambientParam) rows.push(['Temperatura del aire', formatTemp(p.ambient, unit)]);
+  if (needsConditions(img.doc)) rows.push(['Parámetros', 'De fábrica, sin ajustar']);
   rows.push(['Máxima de la imagen', formatTemp(img.summary.max, unit)]);
   rows.push(['Típica del objeto', formatTemp(img.summary.objectMedian, unit)]);
   return rows;
@@ -155,12 +163,14 @@ function measurementRows(img: ReportImage, unit: TempUnit): MeasurementRow[] {
     const d = img.deltas.get(r.m.id);
     const isRef = img.doc.reference.type === 'measurement' && img.doc.reference.id === r.m.id;
     const area = r.m.shape.type !== 'spot';
+    const range = img.sensitivities.get(r.m.id);
+    const span = range && Number.isFinite(range.low) && Number.isFinite(range.high) ? ` (${formatNumber(toUnit(range.low, unit), 1)} a ${formatNumber(toUnit(range.high, unit), 1)})` : '';
     return {
       severity: d?.classification.severity ?? 0,
       cells: [
         r.m.label,
         SHAPE_NAME[r.m.shape.type],
-        r.stats ? formatTemp(area ? r.stats.max : r.value, unit) : '—',
+        r.stats ? formatTemp(area ? r.stats.max : r.value, unit) + span : '—',
         r.stats && area ? formatTemp(r.stats.mean, unit) : '—',
         r.stats && area ? formatTemp(r.stats.min, unit) : '—',
         formatNumber(r.emissivity, 2),
@@ -169,6 +179,31 @@ function measurementRows(img: ReportImage, unit: TempUnit): MeasurementRow[] {
       ],
     };
   });
+}
+
+/**
+ * Advertencias que el lector del informe debe conocer antes de usar los números de una imagen:
+ * parámetros de fábrica sin ajustar, mediciones sobre objetos que la cámara no resuelve y qué significa
+ * el rango entre paréntesis.
+ */
+export function cautionTexts(img: ReportImage, unit: TempUnit): string[] {
+  const out: string[] = [];
+  if (needsConditions(img.doc)) {
+    out.push(
+      `Los parámetros de medición de esta imagen son los de fábrica de la cámara (emisividad ${formatNumber(FACTORY_PARAMS.emissivity, 2)}, ${formatNumber(FACTORY_PARAMS.distance, 0)} m, ${formatNumber(FACTORY_PARAMS.humidity, 0)} %, ${formatTemp(FACTORY_PARAMS.reflected, unit)}): no se ajustaron a las condiciones de la inspección. Las temperaturas absolutas pueden diferir de las reales; las diferencias entre componentes se ven mucho menos afectadas.`,
+    );
+  }
+  for (const r of img.results) {
+    const issue = img.issues.get(r.m.id);
+    if (issue) out.push(`${r.m.label}: ${issueText(issue)}`);
+  }
+  if (img.results.some((r) => img.sensitivities.has(r.m.id))) {
+    const t = DEFAULT_TOLERANCE;
+    out.push(
+      `Entre paréntesis, el rango de cada lectura si la emisividad varía ±${formatNumber(t.emissivity, 2)}, la temperatura reflejada ±${formatNumber(t.reflected * (unit === 'F' ? 1.8 : 1), 0)} ${UNIT_SYMBOL[unit]}, la distancia ±${formatNumber(t.distanceFraction * 100, 0)} % y la humedad ±${formatNumber(t.humidity, 0)} puntos. No incluye la exactitud propia de la cámara.`,
+    );
+  }
+  return out;
 }
 
 function referenceText(img: ReportImage, settings: AppSettings): string | null {
@@ -214,7 +249,7 @@ function summaryRows(data: ReportData): MeasurementRow[] {
 }
 
 const MEASUREMENT_HEADER = ['Medición', 'Tipo', 'Máx. / valor', 'Promedio', 'Mínimo', 'Emisividad', 'Diferencia', 'Evaluación y acción'];
-const MEASUREMENT_WIDTHS = [0.9, 1.1, 1.2, 1, 1, 1.25, 1.5, 2.45];
+const MEASUREMENT_WIDTHS = [1, 1.05, 1.7, 0.95, 0.9, 1.15, 1.35, 2.3];
 
 /** Texto con la cantidad de imágenes por resultado: «2 con discrepancia mayor · 1 normal · 3 sin evaluar». */
 function findingsText(data: ReportData): string {
@@ -274,6 +309,7 @@ export function reportDocx(data: ReportData): Uint8Array {
       const ref = referenceText(img, settings);
       if (ref) blocks.push({ type: 'paragraph', text: ref, small: true });
     }
+    for (const caution of cautionTexts(img, settings.unit)) blocks.push({ type: 'paragraph', text: caution, small: true });
     if (img.doc.notes.trim()) {
       blocks.push({ type: 'heading', level: 3, text: 'Observaciones' });
       blocks.push({ type: 'paragraph', text: img.doc.notes.trim() });
@@ -474,6 +510,7 @@ export function reportPdf(data: ReportData): Uint8Array {
       const ref = referenceText(img, settings);
       if (ref) w.paragraph(ref, 7.5, [110, 120, 132]);
     }
+    for (const caution of cautionTexts(img, settings.unit)) w.paragraph(caution, 7.5, [110, 120, 132]);
     if (img.doc.notes.trim()) {
       w.heading('Observaciones', 10.5, 1);
       w.paragraph(img.doc.notes.trim());

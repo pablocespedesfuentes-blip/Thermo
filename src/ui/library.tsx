@@ -2,7 +2,8 @@ import { useMemo, useState } from 'preact/hooks';
 import { deltaToUnit, formatDelta, formatNumber, formatTemp, toUnit, UNIT_SYMBOL } from '../core/units';
 import { applyParamsTo, detectHotspotsAll, openImage, removeImages } from './actions';
 import { exportBatchCsv, exportWorkbook } from './exports';
-import { IconDownload, IconFlame, IconReport, IconTrash } from './icons';
+import { needsConditions } from './compute';
+import { IconDownload, IconFlame, IconReport, IconTrash, IconWarning } from './icons';
 import { checked, currentDoc, dialog, images, notify, settings, view, type ImageDoc } from './store';
 
 type SortKey = 'name' | 'date' | 'max' | 'excess' | 'measurements';
@@ -69,8 +70,25 @@ export function Library() {
     view.value = 'analysis';
   };
 
+  const factory = all.filter((d) => needsConditions(d)).length;
+
   return (
     <div class="library">
+      {factory > 0 && (
+        <div class="library-banner" role="status" data-testid="factory-banner">
+          <IconWarning />
+          <span>
+            <strong>
+              {factory === all.length ? (factory === 1 ? 'La imagen sigue' : `Las ${factory} imágenes siguen`) : `${factory} de ${all.length} imágenes siguen`} con los
+              parámetros de fábrica de la cámara.
+            </strong>{' '}
+            Las temperaturas absolutas no corresponden todavía a las condiciones de la inspección.
+          </span>
+          <button class="btn btn-primary btn-small" type="button" onClick={() => (dialog.value = 'conditions')}>
+            Fijar las condiciones
+          </button>
+        </div>
+      )}
       <div class="library-bar">
         <label class="field field-inline" for="lib-search">
           <span class="sr-only">Buscar por nombre u observación</span>
@@ -112,6 +130,9 @@ export function Library() {
             }
           >
             <IconFlame /> Detectar en todas
+          </button>
+          <button class="btn btn-ghost" type="button" onClick={() => (dialog.value = 'conditions')} title="Fija la temperatura del aire, la distancia, la humedad y la emisividad en muchas imágenes de una vez">
+            Condiciones
           </button>
           <button
             class="btn btn-ghost"
@@ -199,6 +220,11 @@ export function Library() {
                     {d.name}
                   </button>
                   {d.warnings.length > 0 && <span class="pill is-warn">aprox.</span>}
+                  {needsConditions(d) && (
+                    <span class="pill is-warn" title="Conserva los parámetros con que sale la cámara, no los de la inspección">
+                      de fábrica
+                    </span>
+                  )}
                   {d.visibleId && <span class="pill">con foto</span>}
                 </th>
                 <td>{dateText(d.meta.dateTime)}</td>

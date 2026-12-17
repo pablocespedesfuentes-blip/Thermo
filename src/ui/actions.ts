@@ -200,7 +200,7 @@ function writeAutosaved(all: Autosaved, open: Set<string>): AutosaveState {
 function hasAnalysis(doc: ImageDoc): boolean {
   const p = doc.params;
   const edited = (Object.keys(p) as Array<keyof MeasureParams>).some((k) => Math.abs(p[k] - doc.stored[k]) > 1e-6);
-  return doc.measurements.length > 0 || doc.notes.trim() !== '' || edited || doc.reference.type !== 'none' || doc.loadPercent !== null || doc.ignoreBackground !== null || doc.backgroundCutoff !== null || doc.fusion !== null;
+  return doc.measurements.length > 0 || doc.notes.trim() !== '' || edited || doc.reference.type !== 'none' || doc.loadPercent !== null || doc.ignoreBackground !== null || doc.backgroundCutoff !== null || doc.conditionsSet || doc.fusion !== null;
 }
 
 export function toSaved(doc: ImageDoc): SavedAnalysis {
@@ -208,6 +208,7 @@ export function toSaved(doc: ImageDoc): SavedAnalysis {
   // Sin elección del usuario no se guarda nada: al volver a abrir, la exclusión del fondo sigue en automático.
   if (doc.ignoreBackground !== null) saved.ignoreBackground = doc.ignoreBackground;
   if (doc.backgroundCutoff !== null) saved.backgroundCutoff = doc.backgroundCutoff;
+  if (doc.conditionsSet) saved.conditionsSet = true;
   saved.loadPercent = doc.loadPercent;
   saved.fusion = doc.fusion;
   return saved;
@@ -306,6 +307,7 @@ function applySaved(doc: ImageDoc, saved: SavedAnalysis): ImageDoc {
     notes: typeof saved.notes === 'string' ? saved.notes : doc.notes,
     ignoreBackground: typeof saved.ignoreBackground === 'boolean' ? saved.ignoreBackground : doc.ignoreBackground,
     backgroundCutoff: typeof saved.backgroundCutoff === 'number' ? saved.backgroundCutoff : doc.backgroundCutoff,
+    conditionsSet: saved.conditionsSet === true || doc.conditionsSet,
     loadPercent: saved.loadPercent === undefined ? doc.loadPercent : saved.loadPercent,
     fusion: saved.fusion === undefined ? doc.fusion : saved.fusion,
   };
@@ -366,6 +368,7 @@ export async function addFiles(files: File[], hooks: AddFilesHooks = {}): Promis
             notes: '',
             ignoreBackground: null,
             backgroundCutoff: null,
+            conditionsSet: false,
             loadPercent: null,
             visibleId: null,
             fusion: null,
@@ -637,14 +640,14 @@ export function setParams(id: string, patch: Partial<MeasureParams>): void {
   const doc = images.peek().find((d) => d.id === id);
   if (!doc) return;
   const params = clampParams({ ...doc.params, ...patch }, doc.limits);
-  patchDoc(id, { params });
+  patchDoc(id, { params, conditionsSet: true });
   void refreshSummary(id);
 }
 
 export function resetParams(id: string): void {
   const doc = images.peek().find((d) => d.id === id);
   if (!doc) return;
-  patchDoc(id, { params: { ...doc.stored } });
+  patchDoc(id, { params: { ...doc.stored }, conditionsSet: false });
   void refreshSummary(id);
 }
 
@@ -671,13 +674,21 @@ export async function refreshSummaries(ids?: string[]): Promise<void> {
   }
 }
 
-/** Copia los parámetros de medición de la imagen actual a otras imágenes. */
-export async function applyParamsTo(ids: string[], params: MeasureParams): Promise<void> {
-  images.value = images.peek().map((d) => (ids.includes(d.id) ? { ...d, params: clampParams({ ...d.params, ...params }, d.limits) } : d));
-  for (const id of ids) {
-    await refreshSummary(id);
-    await yieldToUi();
-  }
+/**
+ * Fija parámetros de medición en varias imágenes a la vez: los de la imagen actual, o las condiciones de
+ * la inspección. Lo que no viene en `params` queda como estaba en cada imagen.
+ */
+export async function applyParamsTo(ids: string[], params: Partial<MeasureParams>): Promise<void> {
+  const target = new Set(ids);
+  images.value = images.peek().map((d) => (target.has(d.id) ? { ...d, params: clampParams({ ...d.params, ...params }, d.limits), conditionsSet: true } : d));
+  await refreshSummaries(ids);
+}
+
+/** Devuelve varias imágenes a los parámetros que guardó la cámara. */
+export async function restoreCameraParams(ids: string[]): Promise<void> {
+  const target = new Set(ids);
+  images.value = images.peek().map((d) => (target.has(d.id) ? { ...d, params: { ...d.stored }, conditionsSet: false } : d));
+  await refreshSummaries(ids);
 }
 
 export function setNotes(id: string, notes: string): void {

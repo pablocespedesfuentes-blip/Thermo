@@ -89,3 +89,26 @@ Con 24 pares térmica + visible de un Mavic 3T (torres, postes y cadenas de aisl
 - **Archivos regrabados por DJI Thermal Analysis Tool.** Traen un segundo bloque EXIF y pierden el XMP
   (altura de vuelo, gimbal). El modelo, la fecha, la focal y el GPS se leen del primer bloque.
 
+## Condiciones de la inspección e incertidumbre
+
+Las 24 imágenes reales traían los parámetros de fábrica (emisividad 0,95, 5 m, 50 %, 25 °C) con vuelos a
+entre 8 y 23 m. En una de ellas, cambiar la temperatura reflejada/aire de 25 a 0 °C sube la máxima de
+16,6 a 23,4 °C, mientras la diferencia entre componentes pasa de 8,3 a 7,5 °C. De ahí salen tres piezas:
+
+- **Aviso de parámetros de fábrica.** Una imagen avisa mientras sus parámetros sean exactamente los de
+  fábrica y nadie los haya fijado ni confirmado (`conditionsSet`). Aparece en el panel, en cada fila del
+  lote, en un aviso general del lote, en el informe y en el Excel.
+- **Diálogo de condiciones.** Fija temperatura reflejada/aire, distancia, humedad y emisividad en las
+  imágenes de fábrica, las marcadas o todas; lo que queda en blanco no cambia. Muestra el efecto sobre la
+  imagen abierta antes de aplicar. También permite dar por buenos los valores actuales o volver a los que
+  guardó la cámara.
+- **Sensibilidad de la lectura** (`readingSensitivity`). Variaciones: emisividad ±0,05, temperatura
+  reflejada y ambiente ±5 °C, distancia ±25 %, humedad ±20 puntos, respetando los límites de la cámara.
+  El rango combina las 16 esquinas, porque la lectura no es lineal en los parámetros.
+- **Objeto no resuelto** (`pixelIssue`). Mira el entorno del píxel medido: el fondo local es lo más frío
+  en 11×11 y el objeto, lo más caliente en 5×5. Con menos de 8 °C de contraste no se evalúa. Un píxel bajo
+  el 25 % del contraste es fondo; entre 25 % y 80 %, borde; sobre 80 %, se mide el ancho a media altura
+  en horizontal y vertical, y con menos de 4 píxeles se advierte. No usa la máscara de cielo: sirve
+  también para un conector caliente sobre un equipo. En las 24 imágenes reales advierte 2 de 68 zonas
+  calientes detectadas automáticamente, y los píxeles mezclados de una torre de celosía.
+

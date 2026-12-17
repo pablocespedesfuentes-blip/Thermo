@@ -128,6 +128,7 @@ async function main() {
   const status = (await page.locator('.status').innerText()).replace(/\s+/g, ' ');
   check('al elegir otra en la tira, la barra de estado muestra su máxima (50,6 °C)', status.includes('50,6'), status);
   check('no hay mediciones al abrir', (await rows().count()) === 0);
+  check('avisa que la imagen conserva los parámetros de fábrica de la cámara', (await page.locator('[data-testid="factory-warning"]').count()) === 1);
 
   // ------------------------------------------------------------------ 3. Medir
   console.log('\n3. Mediciones');
@@ -157,6 +158,10 @@ async function main() {
   // ------------------------------------------------------------------ 4. Parámetros
   console.log('\n4. Parámetros');
   await page.locator('.mtable tbody tr').first().click();
+  const uncert = (await page.locator('.uncert summary').innerText()).replace(/\s+/g, ' ');
+  const [uLow, uHigh] = (uncert.match(/[−-]?\d+,\d/g) || []).map(num);
+  check('cada medición muestra su rango si los parámetros están algo errados (contiene 31,9 °C)', uLow < 31.89 && uHigh > 31.89 && uHigh - uLow < 15, uncert);
+  check('un punto sobre una superficie amplia no lleva advertencia', (await page.locator('[data-testid="pixel-warning"]').count()) === 0);
   await page.fill('#param-emissivity', '0,60');
   await page.keyboard.press('Enter');
   await page.waitForFunction(() => document.querySelector('.stats')?.textContent.includes('35,70'), null, { timeout: 5000 }).catch(() => {});
@@ -220,6 +225,9 @@ async function main() {
   const afterDetect = await rows().count();
   const tableText = (await page.locator('.mtable').innerText()).replace(/\s+/g, ' ');
   check('detecta la zona más caliente de la imagen (50,6 °C)', tableText.includes('50,6'), tableText);
+  await page.locator('.mtable tbody tr', { hasText: '50,6' }).first().click();
+  const warning = (await page.locator('[data-testid="pixel-warning"]').allInnerTexts()).join(' ').replace(/\s+/g, ' ');
+  check('esa zona mide unos 2 píxeles: avisa que la cámara no la resuelve y la lectura queda corta', warning.includes('unos 2 píxeles') && (await page.locator('.mtable .tag-warn').count()) >= 1, warning);
   await page.keyboard.press('Control+z');
   await page.waitForFunction((n) => document.querySelectorAll('.mtable tbody tr').length < n, afterDetect);
   check('Ctrl+Z deshace la detección', (await rows().count()) === 2);
@@ -362,6 +370,7 @@ async function main() {
   const docx = unzipSync(new Uint8Array(fs.readFileSync(docxPath)));
   const documentXml = strFromU8(docx['word/document.xml']);
   check('informe Word con sus dos imágenes (térmica y visible) y la tabla de mediciones', Object.keys(docx).filter((k) => k.startsWith('word/media/')).length === 2 && documentXml.includes('Rectángulo') && documentXml.includes('Empresa de prueba'));
+  check('el informe advierte los parámetros de fábrica, la zona que la cámara no resuelve y qué significa el rango', documentXml.includes('son los de fábrica de la cámara') && documentXml.includes('unos 2 píxeles') && documentXml.includes('Entre paréntesis, el rango de cada lectura'));
 
   // ------------------------------------------------------------------ 11. Lote
   console.log('\n11. Vista de lote');
@@ -369,6 +378,41 @@ async function main() {
   await page.waitForSelector('.library-table tbody tr');
   check('la tabla del lote lista las 5 imágenes', (await page.locator('.library-table tbody tr').count()) === 5);
   check('marca la imagen que tiene foto visible', (await page.locator('.library-table').innerText()).includes('con foto'));
+
+  // Condiciones de la inspección para todo el lote
+  const banner = () => page.locator('[data-testid="factory-banner"]');
+  check('el lote avisa que las 5 imágenes siguen con los parámetros de fábrica', (await banner().innerText()).includes('Las 5 imágenes siguen'), await banner().innerText().catch(() => 'sin aviso'));
+  check('y cada fila lo marca', (await page.locator('.library-table .pill', { hasText: 'de fábrica' }).count()) === 5);
+  const tableMax = async () => (await page.locator('.library-table tbody tr', { hasText: 'DJI_20240315104205_0001_T.JPG' }).locator('td.num').first().innerText()).trim();
+  const maxBefore = await tableMax();
+  await page.getByRole('button', { name: 'Fijar las condiciones' }).click();
+  await page.fill('#cond-reflected', '10');
+  await page.fill('#cond-distance', '12');
+  await page.waitForSelector('.cond-preview');
+  const previewText = (await page.locator('.cond-preview').innerText()).replace(/\s+/g, ' ');
+  check('el diálogo muestra cuánto cambia la imagen abierta antes de aplicar', /la máxima pasa de 50,6 °C a \d+,\d °C/.test(previewText), previewText);
+  await page.fill('#cond-humidity', 'mucha');
+  check('un valor que no es número impide aplicar', await page.getByRole('button', { name: /Aplicar a 5 imágenes/ }).isDisabled());
+  await page.fill('#cond-humidity', '');
+  await page.getByRole('button', { name: /Aplicar a 5 imágenes/ }).click();
+  await page.waitForFunction(() => !document.querySelector('[data-testid="factory-banner"]'), null, { timeout: 20000 });
+  await page.waitForFunction((before) => {
+    const row = [...document.querySelectorAll('.library-table tbody tr')].find((r) => r.textContent.includes('DJI_20240315104205_0001_T.JPG'));
+    return row && row.querySelector('td.num').textContent.trim() !== before;
+  }, maxBefore, { timeout: 20000 });
+  const maxAfter = await tableMax();
+  check('al aplicar, desaparece el aviso y las temperaturas del lote se recalculan', num(maxAfter) > num(maxBefore) && (await page.locator('.library-table .pill', { hasText: 'de fábrica' }).count()) === 0, `${maxBefore} → ${maxAfter}`);
+  const distances = await page.locator('.library-table tbody tr td.num:nth-of-type(6)').allInnerTexts();
+  check('la distancia quedó en 12 m en las 5 imágenes', (await page.locator('.library-table tbody').innerText()).split('12,0 m').length - 1 === 5, distances.join(' '));
+  // de vuelta a lo que guardó la cámara, para que el resto de la prueba use los valores originales
+  await page.getByRole('button', { name: 'Condiciones', exact: true }).click();
+  await page.getByRole('button', { name: 'volver a los que guardó la cámara' }).click();
+  await page.waitForSelector('[data-testid="factory-banner"]', { timeout: 20000 });
+  await page.waitForFunction((before) => {
+    const row = [...document.querySelectorAll('.library-table tbody tr')].find((r) => r.textContent.includes('DJI_20240315104205_0001_T.JPG'));
+    return row && row.querySelector('td.num').textContent.trim() === before;
+  }, maxBefore, { timeout: 20000 });
+  check('«volver a los que guardó la cámara» restituye los valores y el aviso', (await tableMax()) === maxBefore && (await banner().innerText()).includes('Las 5 imágenes siguen'));
   await page.fill('#lib-min', '50');
   await page.waitForFunction(() => document.querySelectorAll('.library-table tbody tr').length < 5);
   check('el filtro «máxima desde 50» deja solo las imágenes que la superan', (await page.locator('.library-table tbody tr').count()) === 2, String(await page.locator('.library-table tbody tr').count()));

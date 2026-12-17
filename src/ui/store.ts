@@ -8,7 +8,20 @@ import type { Shape, ShapeType } from '../core/roi';
 import type { TempUnit } from '../core/units';
 import { objectProfile, type Isotherm, type ObjectProfile } from '../core/render';
 import { buildPaletteLut, paletteById } from '../core/palettes';
-import { computeDeltas, computeResults, computeTemps, emissivityCache, excludesBackground, maskFor, rangeFor, type DeltaResult, type MeasurementResult } from './compute';
+import type { PixelIssue, ReadingSensitivity } from '../core/uncertainty';
+import {
+  computeDeltas,
+  computeIssues,
+  computeResults,
+  computeSensitivities,
+  computeTemps,
+  emissivityCache,
+  excludesBackground,
+  maskFor,
+  rangeFor,
+  type DeltaResult,
+  type MeasurementResult,
+} from './compute';
 
 /** Una medición dibujada sobre una imagen. */
 export interface Measurement {
@@ -63,6 +76,8 @@ export interface ImageDoc {
   ignoreBackground: boolean | null;
   /** Temperatura bajo la cual un píxel es fondo (°C). null = el umbral que encuentra el programa. */
   backgroundCutoff: number | null;
+  /** El usuario ya fijó o confirmó los parámetros de medición (aunque coincidan con los de fábrica). */
+  conditionsSet: boolean;
   /** Carga del circuito durante la inspección, en % de la nominal; null si no se informó. */
   loadPercent: number | null;
   /** Foto visible asociada. */
@@ -217,7 +232,7 @@ export const currentFrame = signal<{ id: string; frame: ThermalFrame } | null>(n
 export const loading = signal<{ done: number; total: number; label?: string } | null>(null);
 /** Temperatura bajo el cursor. */
 export const hover = signal<{ x: number; y: number; temp: number } | null>(null);
-export const dialog = signal<null | 'report' | 'settings' | 'about' | 'materials' | 'failures'>(null);
+export const dialog = signal<null | 'report' | 'settings' | 'about' | 'materials' | 'failures' | 'conditions'>(null);
 /** Pestaña activa del panel lateral. */
 export const panelTab = signal<'measure' | 'image' | 'data'>('measure');
 export const toast = signal<{ text: string; kind: 'info' | 'error' } | null>(null);
@@ -308,6 +323,22 @@ export const results = computed<MeasurementResult[]>(() => {
 export const deltas = computed<Map<string, DeltaResult>>(() => {
   const doc = currentDoc.value;
   return doc ? computeDeltas(doc, results.value, settings.value) : new Map();
+});
+
+/** Rango de cada lectura de la imagen actual si sus parámetros están algo errados. */
+export const sensitivities = computed<Map<string, ReadingSensitivity>>(() => {
+  const list = results.value;
+  const f = frame.value;
+  const doc = currentDoc.peek();
+  return doc && f ? computeSensitivities(doc, f, list) : new Map();
+});
+
+/** Mediciones de la imagen actual cuyo píxel no muestra de verdad al objeto (angosto o de borde). */
+export const issues = computed<Map<string, PixelIssue>>(() => {
+  const list = results.value;
+  const base = temps.value;
+  const doc = currentDoc.peek();
+  return doc && base ? computeIssues(doc, list, base) : new Map();
 });
 
 /** Foto visible asociada a la imagen actual. */

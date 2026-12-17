@@ -3,7 +3,7 @@ import { useMemo, useState } from 'preact/hooks';
 import { LOAD_MIN, loadCorrectionState, measurableSize, pixelFootprint } from '../core/analysis';
 import { PALETTES, buildPaletteLut } from '../core/palettes';
 import { lineProfile, shapeIndices } from '../core/roi';
-import { formatCount, formatDelta, formatNumber, formatTemp, fromUnit, toUnit, UNIT_SYMBOL } from '../core/units';
+import { formatCount, formatDelta, formatNumber, formatTemp, fromUnit, toUnit, UNIT_SYMBOL, type TempUnit } from '../core/units';
 import {
   applyParamsTo,
   calibrateEmissivity,
@@ -22,7 +22,8 @@ import {
   updateMeasurement,
 } from './actions';
 import { Histogram, Profile } from './charts';
-import { backgroundCutoff, criterionFor, excludesBackground } from './compute';
+import { DEFAULT_TOLERANCE, type ReadingSensitivity } from '../core/uncertainty';
+import { backgroundCutoff, criterionFor, excludesBackground, issueText, needsConditions } from './compute';
 import { IconFlame, IconStar, IconTrash, IconWarning } from './icons';
 import { SEVERITY_COLORS } from './overlay';
 import type { MeasurementResult } from './compute';
@@ -35,12 +36,14 @@ import {
   dialog,
   display,
   images,
+  issues,
   notify,
   panelTab,
   profile,
   range,
   results,
   selectedId,
+  sensitivities,
   settings,
   temps,
   updateDisplay,
@@ -231,18 +234,32 @@ function ParamsSection({ doc }: { doc: ImageDoc }) {
           </span>
         </p>
       )}
-      {others > 0 && (
-        <button
-          class="btn btn-ghost btn-small"
-          type="button"
-          onClick={() => {
-            const ids = images.value.filter((d) => d.id !== doc.id).map((d) => d.id);
-            void applyParamsTo(ids, doc.params).then(() => notify(`Parámetros aplicados a ${ids.length} ${ids.length === 1 ? 'imagen' : 'imágenes'}.`));
-          }}
-        >
-          Aplicar estos parámetros a las otras {others}
-        </button>
+      {needsConditions(doc) && (
+        <p class="note is-warning" role="status" data-testid="factory-warning">
+          <IconWarning />
+          <span>
+            <strong>Parámetros de fábrica.</strong> Esta imagen conserva los valores con que sale la cámara, no los de la inspección. La temperatura absoluta depende
+            de ellos; la diferencia entre componentes, mucho menos.
+          </span>
+        </p>
       )}
+      <div class="param-actions">
+        <button class="btn btn-ghost btn-small" type="button" onClick={() => (dialog.value = 'conditions')} title="Fija la temperatura del aire, la distancia, la humedad y la emisividad en muchas imágenes de una vez">
+          Condiciones de la inspección…
+        </button>
+        {others > 0 && (
+          <button
+            class="btn btn-ghost btn-small"
+            type="button"
+            onClick={() => {
+              const ids = images.value.filter((d) => d.id !== doc.id).map((d) => d.id);
+              void applyParamsTo(ids, doc.params).then(() => notify(`Parámetros aplicados a ${ids.length} ${ids.length === 1 ? 'imagen' : 'imágenes'}.`));
+            }}
+          >
+            Aplicar estos parámetros a las otras {others}
+          </button>
+        )}
+      </div>
     </Section>
   );
 }
@@ -256,6 +273,7 @@ function MeasurementsSection({ doc }: { doc: ImageDoc }) {
   const unit = settings.value.unit;
   const list = results.value;
   const deltaMap = deltas.value;
+  const issueMap = issues.value;
   const selected = list.find((r) => r.m.id === selectedId.value) ?? null;
   const refId = doc.reference.type === 'measurement' ? doc.reference.id : null;
 
@@ -327,6 +345,11 @@ function MeasurementsSection({ doc }: { doc: ImageDoc }) {
                       <span class={`sev-stripe${sev > 0 ? ' is-on' : ''}`} />
                       {r.m.label}
                       {r.m.emissivity !== undefined && <span class="tag-eps" title={`Emisividad propia: ${formatNumber(r.m.emissivity, 2)}`}>ε</span>}
+                      {issueMap.has(r.m.id) && (
+                        <span class="tag-warn" role="img" aria-label="Lectura poco confiable" title={issueText(issueMap.get(r.m.id)!)}>
+                          <IconWarning />
+                        </span>
+                      )}
                     </th>
                     <td class="num strong">{r.stats ? formatNumber(toUnit(area ? r.stats.max : r.value, unit)) : '—'}</td>
                     <td class="num">{r.stats && area ? formatNumber(toUnit(r.stats.mean, unit)) : ''}</td>
@@ -463,6 +486,13 @@ function MeasurementsSection({ doc }: { doc: ImageDoc }) {
               )}
             </dl>
           )}
+          {issueMap.has(selected.m.id) && (
+            <p class="note is-warning" role="status" data-testid="pixel-warning">
+              <IconWarning />
+              <span>{issueText(issueMap.get(selected.m.id)!)} Acércate más o usa el zoom térmico.</span>
+            </p>
+          )}
+          <Uncertainty s={sensitivities.value.get(selected.m.id)} unit={unit} />
           {deltaMap.get(selected.m.id) && (
             <p class="note">
               {deltaMap.get(selected.m.id)!.corrected !== null && (
@@ -531,6 +561,58 @@ function MeasurementsSection({ doc }: { doc: ImageDoc }) {
         </div>
       )}
     </Section>
+  );
+}
+
+/** Rango de una lectura si sus parámetros están algo errados, con el detalle por parámetro. */
+function Uncertainty({ s, unit }: { s: ReadingSensitivity | undefined; unit: TempUnit }) {
+  if (!s || !Number.isFinite(s.low) || !Number.isFinite(s.high)) return null;
+  const f = unit === 'F' ? 1.8 : 1;
+  const swing = ([low, high]: [number, number]) => {
+    const a = (low - s.value) * f;
+    const b = (high - s.value) * f;
+    const sign = (v: number) => `${v >= 0 ? '+' : '\u2212'}${formatNumber(Math.abs(v), 1)}`;
+    return `${sign(a)} / ${sign(b)}`;
+  };
+  const t = DEFAULT_TOLERANCE;
+  return (
+    <details class="uncert">
+      <summary>
+        Entre <strong>{formatTemp(s.low, unit)}</strong> y <strong>{formatTemp(s.high, unit)}</strong> si los parámetros están algo errados
+      </summary>
+      <table class="uncert-table">
+        <thead>
+          <tr>
+            <th scope="col">Si cambia</th>
+            <th scope="col" class="num">
+              La lectura cambia ({UNIT_SYMBOL[unit]})
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Emisividad ±{formatNumber(t.emissivity, 2)}</th>
+            <td class="num">{swing(s.emissivity)}</td>
+          </tr>
+          <tr>
+            <th scope="row">Temp. reflejada ±{formatNumber(t.reflected * f, 0)} {UNIT_SYMBOL[unit]}</th>
+            <td class="num">{swing(s.reflected)}</td>
+          </tr>
+          <tr>
+            <th scope="row">Distancia ±{formatNumber(t.distanceFraction * 100, 0)} %</th>
+            <td class="num">{swing(s.distance)}</td>
+          </tr>
+          <tr>
+            <th scope="row">Humedad ±{formatNumber(t.humidity, 0)} puntos</th>
+            <td class="num">{swing(s.humidity)}</td>
+          </tr>
+        </tbody>
+      </table>
+      <p class="note">
+        Cada fila muestra el efecto de bajar y de subir ese parámetro. El rango de arriba combina los cuatro. No incluye la exactitud propia de la cámara (±2 °C
+        según DJI).
+      </p>
+    </details>
   );
 }
 

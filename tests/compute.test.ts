@@ -4,7 +4,21 @@ import { describe, expect, it } from 'vitest';
 import { objectProfile, type ObjectProfile } from '../src/core/render';
 import { decodeRjpeg, temperaturesFor } from '../src/core/rjpeg';
 import { ThermoError } from '../src/core/errors';
-import { allCriteria, backgroundCutoff, backgroundMask, computeDeltas, computeResults, criterionFor, excludesBackground, worstSeverity, type MeasurementResult } from '../src/ui/compute';
+import {
+  allCriteria,
+  analyzeImage,
+  backgroundCutoff,
+  backgroundMask,
+  computeDeltas,
+  computeResults,
+  criterionFor,
+  excludesBackground,
+  issueText,
+  needsConditions,
+  worstSeverity,
+  type MeasurementResult,
+} from '../src/ui/compute';
+import { buildIirpRjpeg, celsiusToRaw } from './helpers/synth';
 import type { AppSettings, ImageDoc } from '../src/ui/store';
 import { samplesDir } from './helpers/samples';
 
@@ -28,6 +42,7 @@ function docWith(patch: Partial<ImageDoc>): ImageDoc {
     reference: { type: 'none' },
     ignoreBackground: null,
     backgroundCutoff: null,
+    conditionsSet: false,
     loadPercent: null,
     ambientParam: false,
     ...patch,
@@ -87,6 +102,83 @@ describe('cuándo se deja el fondo fuera de las áreas', () => {
     const chosen = { ...doc, ignoreBackground: true };
     expect(backgroundMask(chosen, temps)).not.toBeNull();
     expect(computeResults(chosen, temps, () => temps, backgroundMask(chosen, temps))[0].stats!.count).toBe(100);
+  });
+});
+
+describe('parámetros de fábrica sin revisar', () => {
+  const factory = { emissivity: 0.95, distance: 5, humidity: 50, reflected: 25, ambient: 25 };
+
+  it('una imagen con los valores de fábrica necesita que alguien fije sus condiciones', () => {
+    expect(needsConditions({ params: factory, conditionsSet: false, demo: false })).toBe(true);
+  });
+
+  it('deja de avisar cuando cambia algún parámetro', () => {
+    expect(needsConditions({ params: { ...factory, reflected: 12 }, conditionsSet: false, demo: false })).toBe(false);
+  });
+
+  it('la imagen de ejemplo no avisa: no viene de una inspección', () => {
+    expect(needsConditions({ params: factory, conditionsSet: false, demo: true })).toBe(false);
+  });
+
+  it('o cuando el usuario confirma que esos valores son los de su inspección', () => {
+    expect(needsConditions({ params: factory, conditionsSet: true, demo: false })).toBe(false);
+  });
+});
+
+describe('análisis completo de una imagen: sensibilidad y objetos angostos', () => {
+  // 40×20: cielo a −40 °C, un bloque de 10×10 a 30 °C y un conductor de 1 píxel a 20 °C
+  const W = 40;
+  const H = 20;
+  const raw = new Uint16Array(W * H).fill(celsiusToRaw(-40));
+  for (let y = 5; y < 15; y++) for (let x = 5; x < 15; x++) raw[y * W + x] = celsiusToRaw(30);
+  for (let x = 20; x < 40; x++) raw[10 * W + x] = celsiusToRaw(20);
+  const frame = decodeRjpeg(buildIirpRjpeg({ width: W, height: H, raw, params: [20, 1, 1, 0.5, 20] }));
+  const doc = docWith({
+    width: W,
+    height: H,
+    params: { ...frame.stored },
+    limits: frame.limits,
+    measurements: [
+      { id: 'bloque', label: 'P1', shape: { type: 'spot', x: 10.5, y: 10.5, radius: 0 } },
+      { id: 'conductor', label: 'P2', shape: { type: 'spot', x: 30.5, y: 10.5, radius: 0 } },
+      { id: 'cielo', label: 'P3', shape: { type: 'spot', x: 30.5, y: 2.5, radius: 0 } },
+      { id: 'area', label: 'R1', shape: { type: 'rect', x: 18, y: 8, w: 20, h: 5 } },
+    ],
+  });
+  const analysis = analyzeImage(doc, frame, settings);
+
+  it('cada medición trae el rango de su lectura si los parámetros están algo errados', () => {
+    const s = analysis.sensitivities.get('bloque')!;
+    expect(s.value).toBeCloseTo(30, 1);
+    expect(s.low).toBeLessThan(s.value);
+    expect(s.high).toBeGreaterThan(s.value);
+    expect(analysis.sensitivities.size).toBe(4);
+  });
+
+  it('usa la emisividad propia de la medición', () => {
+    const own = analyzeImage({ ...doc, measurements: [{ ...doc.measurements[0], emissivity: 0.6 }] }, frame, settings);
+    expect(own.sensitivities.get('bloque')!.value).toBeCloseTo(own.results[0].value, 6);
+    expect(own.sensitivities.get('bloque')!.value).toBeGreaterThan(31);
+  });
+
+  it('avisa de las mediciones sobre un objeto de menos de 3 píxeles: el punto y el área sobre el conductor', () => {
+    expect(analysis.issues.get('conductor')).toEqual({ kind: 'narrow', width: 1 });
+    expect(analysis.issues.get('area')).toEqual({ kind: 'narrow', width: 1 });
+    expect(issueText(analysis.issues.get('conductor')!)).toMatch(/un píxel de ancho/);
+  });
+
+  it('no avisa sobre un objeto resuelto ni sobre el cielo', () => {
+    expect(analysis.issues.has('bloque')).toBe(false);
+    expect(analysis.issues.has('cielo')).toBe(false);
+  });
+
+  it('un punto sobre un píxel mezclado del borde se advierte', () => {
+    const halo = raw.slice();
+    halo[10 * W + 4] = celsiusToRaw(-10); // a medio camino entre el bloque (30 °C) y el cielo (−40 °C)
+    const blurred = decodeRjpeg(buildIirpRjpeg({ width: W, height: H, raw: halo, params: [20, 1, 1, 0.5, 20] }));
+    const edge = analyzeImage({ ...doc, measurements: [{ id: 'borde', label: 'P9', shape: { type: 'spot', x: 4.5, y: 10.5, radius: 0 } }] }, blurred, settings);
+    expect(edge.issues.get('borde')).toEqual({ kind: 'edge' });
+    expect(issueText(edge.issues.get('borde')!)).toMatch(/borde/);
   });
 });
 

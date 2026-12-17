@@ -22,6 +22,15 @@ llega recomprimida y pierde los datos de temperatura, aunque se vea igual.
   corte entre cielo y objeto se busca en cada imagen, porque el cielo sube varios grados hacia el
   horizonte; se muestra siempre y se puede cambiar a mano. En otras escenas con un fondo frío separado
   queda como opción, desactivada.
+- **Condiciones de la inspección.** La cámara guarda en cada imagen los parámetros que tenía al volar; si
+  nadie los cambió, son los de fábrica (emisividad 0,95, 5 m, 50 %, 25 °C). El programa avisa cuáles
+  imágenes siguen así y permite fijar de una vez la temperatura del aire, la distancia, la humedad y la
+  emisividad de todo el lote, mostrando antes cuánto cambia la imagen abierta.
+- **Incertidumbre de cada lectura.** Cada medición muestra entre qué valores queda si la emisividad
+  varía ±0,05, la temperatura reflejada ±5 °C, la distancia ±25 % y la humedad ±20 puntos, con el efecto de
+  cada parámetro por separado. No incluye la exactitud propia de la cámara.
+- **Aviso de objeto no resuelto.** Si el punto medido cae sobre algo de menos de 4 píxeles de ancho, o en
+  un borde, el programa lo advierte: ese píxel mezcla temperaturas y la lectura queda corta.
 - **Revisión rápida del lote.** Cada imagen muestra su «exceso»: cuánto supera el punto más caliente a
   la temperatura típica del objeto. Se ordena y filtra por ese valor, y un botón marca las zonas calientes
   de todas las imágenes.
@@ -112,6 +121,9 @@ Límites de esa verificación:
   calcula con el mismo procedimiento, pero sin una huella contra la cual compararlo.
 - Las lecturas no se han comparado directamente con DJI Thermal Analysis Tool 3 sobre las mismas
   imágenes. Conviene hacerlo con algunas.
+- El aviso de objeto no resuelto mira el entorno inmediato del píxel medido. Reconoce conductores,
+  bordes y puntos calientes pequeños; en una celosía densa, donde todos los píxeles vecinos también son
+  mezcla, puede no advertir.
 
 ## Desarrollo
 

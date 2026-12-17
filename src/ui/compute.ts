@@ -2,7 +2,8 @@ import { CRITERIA, classifyDelta, criterionFromCustom, customCriterionProblem, l
 import { applyFloor, type MeasureParams } from '../core/radiometry';
 import { autoRange, objectProfile, type ObjectProfile } from '../core/render';
 import { temperaturesFor, type ThermalFrame } from '../core/rjpeg';
-import { objectMask, objectStats, shapeStats, type RoiStats } from '../core/roi';
+import { hasFactoryParams, MIN_RESOLVED_WIDTH, pixelIssue, readingSensitivity, type PixelIssue, type ReadingSensitivity } from '../core/uncertainty';
+import { objectMask, objectStats, shapeIndices, shapeStats, type RoiStats } from '../core/roi';
 import type { AppSettings, DisplaySettings, ImageDoc, Measurement, Reference } from './store';
 
 /** Temperatura mínima que entrega el SDK reciente de DJI. */
@@ -25,6 +26,15 @@ export interface DeltaResult {
   corrected: number | null;
   /** Severidad según la diferencia a plena carga si existe, o la medida. */
   classification: Classification;
+}
+
+/**
+ * true si la imagen sigue con los parámetros de fábrica de la cámara y nadie los ha fijado ni confirmado:
+ * su temperatura absoluta no corresponde a las condiciones de la inspección.
+ */
+export function needsConditions(doc: Pick<ImageDoc, 'params' | 'conditionsSet' | 'demo'>): boolean {
+  // La imagen de ejemplo no viene de ninguna inspección: no hay condiciones que fijarle.
+  return !doc.demo && !doc.conditionsSet && hasFactoryParams(doc.params);
 }
 
 /** Temperaturas (°C) de una imagen con sus parámetros y los ajustes globales. */
@@ -91,6 +101,53 @@ export function computeResults(doc: ImageDoc, base: Float32Array, withEmissivity
     const value = stats ? (spot ? stats.mean : stats.max) : NaN;
     return { m, stats, value, emissivity };
   });
+}
+
+/** Píxel del que sale el valor de una medición: el centro de un punto, o el más caliente de una línea o área. */
+function readingPixel(r: MeasurementResult): { x: number; y: number } | null {
+  if (r.m.shape.type === 'spot') return { x: Math.floor(r.m.shape.x), y: Math.floor(r.m.shape.y) };
+  return r.stats ? { x: r.stats.maxAt.x, y: r.stats.maxAt.y } : null;
+}
+
+/**
+ * Cuánto cambia el valor de cada medición si sus parámetros están algo errados (ver `readingSensitivity`).
+ * Para un punto se usa su bloque de píxeles; para una línea o área, su píxel más caliente.
+ */
+export function computeSensitivities(doc: ImageDoc, frame: ThermalFrame, list: MeasurementResult[]): Map<string, ReadingSensitivity> {
+  const out = new Map<string, ReadingSensitivity>();
+  for (const r of list) {
+    const at = readingPixel(r);
+    if (!at || !Number.isFinite(r.value)) continue;
+    const indices = r.m.shape.type === 'spot' ? shapeIndices(r.m.shape, doc.width, doc.height) : [at.y * doc.width + at.x];
+    if (indices.length === 0) continue;
+    const codes = indices.map((i) => frame.raw[i] >> 2);
+    out.set(r.m.id, readingSensitivity(frame.model, { ...doc.params, emissivity: r.emissivity }, frame.limits, codes));
+  }
+  return out;
+}
+
+/**
+ * Mediciones cuyo píxel no muestra de verdad la temperatura del objeto: está sobre algo demasiado angosto
+ * o en un borde (ver `pixelIssue`).
+ * @param base temperaturas de la imagen con sus parámetros
+ */
+export function computeIssues(doc: ImageDoc, list: MeasurementResult[], base: Float32Array): Map<string, PixelIssue> {
+  const out = new Map<string, PixelIssue>();
+  for (const r of list) {
+    const at = readingPixel(r);
+    if (!at) continue;
+    const issue = pixelIssue(base, doc.width, doc.height, at.x, at.y);
+    if (issue) out.set(r.m.id, issue);
+  }
+  return out;
+}
+
+/** La advertencia de una medición, en palabras para quien lee la pantalla o el informe. */
+export function issueText(issue: PixelIssue): string {
+  if (issue.kind === 'narrow') {
+    return `El objeto mide ${issue.width === 1 ? 'un píxel' : `unos ${issue.width} píxeles`} de ancho en el punto medido. Con menos de ${MIN_RESOLVED_WIDTH}, la cámara no lo resuelve: mezcla su temperatura con la de alrededor y la lectura queda por debajo de la real.`;
+  }
+  return 'El punto medido está en un borde: ese píxel mezcla la temperatura del objeto con la de lo que tiene al lado, y su lectura no es la de ninguno.';
 }
 
 /** Criterios disponibles: los incluidos más el definido por el usuario, si sus umbrales son válidos. */
@@ -174,8 +231,21 @@ export function analyzeImage(
   doc: ImageDoc,
   frame: ThermalFrame,
   settings: AppSettings,
-): { temps: Float32Array; results: MeasurementResult[]; deltas: Map<string, DeltaResult> } {
+): {
+  temps: Float32Array;
+  results: MeasurementResult[];
+  deltas: Map<string, DeltaResult>;
+  sensitivities: Map<string, ReadingSensitivity>;
+  issues: Map<string, PixelIssue>;
+} {
   const temps = computeTemps(frame, doc.params, settings.clampLow);
-  const results = computeResults(doc, temps, emissivityCache(frame, doc.params, settings.clampLow), backgroundMask(doc, temps));
-  return { temps, results, deltas: computeDeltas(doc, results, settings) };
+  const profile = objectProfile(temps, doc.width, doc.height);
+  const results = computeResults(doc, temps, emissivityCache(frame, doc.params, settings.clampLow), backgroundMask(doc, temps, profile));
+  return {
+    temps,
+    results,
+    deltas: computeDeltas(doc, results, settings),
+    sensitivities: computeSensitivities(doc, frame, results),
+    issues: computeIssues(doc, results, temps),
+  };
 }
